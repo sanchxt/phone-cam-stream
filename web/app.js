@@ -1,0 +1,510 @@
+const RESOLUTIONS = { '720p': [1280, 720], '1080p': [1920, 1080], '1440p': [2560, 1440], '4K': [3840, 2160] };
+const AUTO_MBPS = { '720p': [6, 9], '1080p': [12, 18], '1440p': [20, 30], '4K': [40, 60] };
+const CODEC_NAMES = { H264: 'H.264', H265: 'HEVC (H.265)', VP8: 'VP8', VP9: 'VP9', AV1: 'AV1' };
+const DEFAULTS = {
+  camera: 'environment',
+  resolution: '1080p',
+  fps: 30,
+  bitrate: 0,
+  codec: 'auto',
+  priority: 'maintain-resolution',
+  mic: false,
+  voice: false,
+};
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(key, fallback) {
+    try {
+      const value = localStorage.getItem(key);
+      return value === null ? fallback : JSON.parse(value);
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  },
+};
+
+const settings = { ...DEFAULTS, ...store.get('settings', {}) };
+const outgoing = new MediaStream();
+let room = /^[A-Za-z0-9_-]{16,64}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : null;
+let iceServers = [];
+let socket = null;
+let socketRetry = 0;
+let replaced = false;
+let peerPresent = false;
+let pc = null;
+let session = null;
+let videoSender = null;
+let audioSender = null;
+let videoTransceiver = null;
+let videoTrack = null;
+let audioTrack = null;
+let pendingCandidates = [];
+let negotiating = Promise.resolve();
+let wakeLock = null;
+let lastBytes = null;
+let toastTimer = 0;
+let acquiring = Promise.resolve();
+
+function save() {
+  store.set('settings', settings);
+}
+
+function toast(text) {
+  const element = $('toast');
+  element.textContent = text;
+  element.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (element.hidden = true), 3500);
+}
+
+function setStatus(text, state) {
+  $('status').textContent = text;
+  $('dot').className = `dot ${state || ''}`;
+}
+
+function targetBitrate() {
+  if (settings.bitrate) return settings.bitrate * 1e6;
+  const [low, high] = AUTO_MBPS[settings.resolution];
+  return (settings.fps > 30 ? high : low) * 1e6;
+}
+
+function videoConstraints() {
+  const [width, height] = RESOLUTIONS[settings.resolution];
+  const constraints = { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: settings.fps } };
+  if (settings.camera === 'environment' || settings.camera === 'user') constraints.facingMode = { ideal: settings.camera };
+  else constraints.deviceId = { exact: settings.camera };
+  return constraints;
+}
+
+function audioConstraints() {
+  return { echoCancellation: settings.voice, noiseSuppression: settings.voice, autoGainControl: settings.voice };
+}
+
+function describeTrack() {
+  if (!videoTrack) return;
+  const actual = videoTrack.getSettings();
+  const [width, height] = RESOLUTIONS[settings.resolution];
+  const long = Math.max(actual.width || 0, actual.height || 0);
+  const short = Math.min(actual.width || 0, actual.height || 0);
+  const rate = Math.round(actual.frameRate || 0);
+  $('actual').textContent = `Camera is giving ${long}×${short} at ${rate} fps.`;
+  $('preview').classList.toggle('mirrored', actual.facingMode === 'user');
+  if (long < width || short < height || rate < settings.fps - 1) {
+    toast(`This camera can only do ${long}×${short} at ${rate} fps here.`);
+  }
+}
+
+function showCapabilities() {
+  const capabilities = videoTrack?.getCapabilities?.() || {};
+  const current = videoTrack?.getSettings?.() || {};
+  const zoom = capabilities.zoom;
+  $('zoomRow').hidden = !(zoom && zoom.max > zoom.min);
+  if (zoom) {
+    Object.assign($('zoom'), { min: zoom.min, max: zoom.max, step: zoom.step || 0.1, value: current.zoom || zoom.min });
+  }
+  $('torchRow').hidden = !capabilities.torch;
+  $('torch').checked = Boolean(current.torch);
+}
+
+async function listCameras() {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'videoinput');
+  const select = $('camera');
+  select.replaceChildren(new Option('Back camera', 'environment'), new Option('Front camera', 'user'));
+  for (const device of devices) {
+    if (device.deviceId && device.label) select.add(new Option(device.label, device.deviceId));
+  }
+  select.value = [...select.options].some((option) => option.value === settings.camera) ? settings.camera : 'environment';
+}
+
+function listCodecs() {
+  const select = $('codec');
+  const codecs = RTCRtpSender.getCapabilities?.('video')?.codecs || [];
+  const names = [...new Set(codecs.map((codec) => codec.mimeType.split('/')[1].toUpperCase()))].filter((name) => CODEC_NAMES[name]);
+  select.replaceChildren(new Option('Auto', 'auto'), ...names.map((name) => new Option(CODEC_NAMES[name], name)));
+  select.value = names.includes(settings.codec) ? settings.codec : 'auto';
+  settings.codec = select.value;
+}
+
+function acquireVideo() {
+  acquiring = acquiring.catch(() => {}).then(async () => {
+    if (videoTrack) {
+      outgoing.removeTrack(videoTrack);
+      videoTrack.stop();
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+    } catch (error) {
+      if (settings.camera === 'environment') throw error;
+      settings.camera = 'environment';
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+    }
+    videoTrack = stream.getVideoTracks()[0];
+    videoTrack.contentHint = settings.priority === 'maintain-framerate' ? 'motion' : 'detail';
+    videoTrack.addEventListener('ended', () => document.visibilityState === 'visible' && recover());
+    outgoing.addTrack(videoTrack);
+    $('preview').srcObject = new MediaStream([videoTrack]);
+    if (videoSender) await videoSender.replaceTrack(videoTrack);
+    describeTrack();
+    showCapabilities();
+  });
+  return acquiring;
+}
+
+async function changeVideoMode() {
+  if (!videoTrack || videoTrack.readyState !== 'live') return acquireVideo();
+  const [width, height] = RESOLUTIONS[settings.resolution];
+  try {
+    await videoTrack.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: settings.fps } });
+    const actual = videoTrack.getSettings();
+    const reached = Math.max(actual.width, actual.height) === width && Math.round(actual.frameRate) >= settings.fps - 1;
+    if (!reached) return acquireVideo();
+    describeTrack();
+  } catch {
+    return acquireVideo();
+  }
+}
+
+async function setMic(enabled) {
+  settings.mic = enabled;
+  save();
+  $('mic').setAttribute('aria-pressed', String(enabled));
+  if (audioTrack) {
+    outgoing.removeTrack(audioTrack);
+    audioTrack.stop();
+    audioTrack = null;
+  }
+  if (enabled) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints() });
+      audioTrack = stream.getAudioTracks()[0];
+      outgoing.addTrack(audioTrack);
+    } catch {
+      settings.mic = false;
+      save();
+      $('mic').setAttribute('aria-pressed', 'false');
+      toast('Microphone access was blocked.');
+    }
+  }
+  if (audioSender) await audioSender.replaceTrack(audioTrack);
+}
+
+async function applyEncoding() {
+  if (!videoSender) return;
+  const parameters = videoSender.getParameters();
+  if (!parameters.encodings?.length) parameters.encodings = [{}];
+  parameters.encodings[0].maxBitrate = targetBitrate();
+  parameters.encodings[0].maxFramerate = settings.fps;
+  parameters.degradationPreference = settings.priority;
+  try {
+    await videoSender.setParameters(parameters);
+  } catch {
+    delete parameters.degradationPreference;
+    await videoSender.setParameters(parameters).catch(() => {});
+  }
+  if (videoTrack) videoTrack.contentHint = settings.priority === 'maintain-framerate' ? 'motion' : 'detail';
+}
+
+function applyCodec() {
+  if (!videoTransceiver?.setCodecPreferences) return;
+  const codecs = RTCRtpSender.getCapabilities('video').codecs;
+  if (settings.codec === 'auto') return videoTransceiver.setCodecPreferences(codecs);
+  const wanted = `video/${settings.codec}`.toLowerCase();
+  const first = codecs.filter((codec) => codec.mimeType.toLowerCase() === wanted);
+  const rest = codecs.filter((codec) => codec.mimeType.toLowerCase() !== wanted);
+  videoTransceiver.setCodecPreferences([...first, ...rest]);
+}
+
+function signal(data) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'signal', data }));
+}
+
+function negotiate() {
+  negotiating = negotiating
+    .catch(() => {})
+    .then(async () => {
+      if (!pc) return;
+      const active = pc;
+      await active.setLocalDescription(await active.createOffer());
+      if (pc === active) signal({ kind: 'offer', session, sdp: active.localDescription.sdp });
+    });
+  return negotiating;
+}
+
+function closePeer() {
+  if (!pc) return;
+  pc.onconnectionstatechange = null;
+  pc.onicecandidate = null;
+  pc.close();
+  pc = null;
+  videoSender = audioSender = videoTransceiver = null;
+  pendingCandidates = [];
+  lastBytes = null;
+  $('stats').hidden = true;
+}
+
+function startPeer() {
+  closePeer();
+  if (!peerPresent || !videoTrack) return;
+
+  session = crypto.randomUUID();
+  pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+  videoTransceiver = pc.addTransceiver(videoTrack, {
+    direction: 'sendonly',
+    streams: [outgoing],
+    sendEncodings: [{ maxBitrate: targetBitrate(), maxFramerate: settings.fps }],
+  });
+  videoSender = videoTransceiver.sender;
+  audioSender = pc.addTransceiver('audio', { direction: 'sendonly', streams: [outgoing] }).sender;
+  if (audioTrack) audioSender.replaceTrack(audioTrack);
+  try {
+    applyCodec();
+  } catch {}
+
+  const active = pc;
+  pc.onicecandidate = (event) => event.candidate && signal({ kind: 'candidate', session, candidate: event.candidate.toJSON() });
+  pc.onconnectionstatechange = () => {
+    if (pc !== active) return;
+    const state = pc.connectionState;
+    if (state === 'connected') {
+      setStatus('Live on your PC', 'live');
+      applyEncoding();
+    } else if (state === 'connecting') {
+      setStatus('Connecting', '');
+    } else if (state === 'failed' || state === 'disconnected') {
+      setStatus('Reconnecting', 'bad');
+      setTimeout(() => pc === active && pc.connectionState !== 'connected' && startPeer(), state === 'failed' ? 500 : 4000);
+    }
+  };
+
+  setStatus('Connecting', '');
+  negotiate();
+}
+
+async function onSignal(data) {
+  if (!pc || data.session !== session) return;
+  if (data.kind === 'answer') {
+    await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+    for (const candidate of pendingCandidates.splice(0)) await pc.addIceCandidate(candidate).catch(() => {});
+    applyEncoding();
+  } else if (data.kind === 'candidate') {
+    if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
+    else pendingCandidates.push(data.candidate);
+  }
+}
+
+function setPeerPresent(present) {
+  peerPresent = present;
+  if (present) startPeer();
+  else {
+    closePeer();
+    setStatus('Waiting for the desktop app', '');
+  }
+}
+
+function connectSocket() {
+  if (replaced) return;
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  socket = new WebSocket(`${scheme}://${location.host}/ws`);
+  const active = socket;
+  socket.onopen = () => {
+    socketRetry = 0;
+    socket.send(JSON.stringify({ type: 'join', room, role: 'phone' }));
+  };
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type === 'joined') setPeerPresent(message.peer);
+    else if (message.type === 'peer') setPeerPresent(message.present);
+    else if (message.type === 'signal') onSignal(message.data).catch(() => {});
+  };
+  socket.onclose = (event) => {
+    if (socket !== active) return;
+    if (event.code === 4001) {
+      replaced = true;
+      closePeer();
+      setStatus('Opened in another tab', 'bad');
+      return;
+    }
+    if (pc?.connectionState !== 'connected') setStatus('Reconnecting', 'bad');
+    socketRetry = Math.min(socketRetry + 1, 5);
+    setTimeout(connectSocket, socketRetry * 1000);
+  };
+}
+
+async function keepAwake() {
+  try {
+    if (!wakeLock || wakeLock.released) wakeLock = await navigator.wakeLock?.request('screen');
+  } catch {}
+}
+
+async function recover() {
+  await keepAwake();
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (!videoTrack || videoTrack.readyState === 'ended' || videoTrack.muted) {
+    await acquireVideo().catch(() => toast('Could not restart the camera. Reload the page.'));
+  }
+  if (settings.mic && (!audioTrack || audioTrack.readyState === 'ended')) await setMic(true);
+  if (socket?.readyState > WebSocket.OPEN && !replaced) connectSocket();
+}
+
+async function pollStats() {
+  if (!pc || pc.connectionState !== 'connected' || !videoSender) return;
+  const report = await videoSender.getStats();
+  let outbound = null;
+  let rtt = null;
+  const codecs = {};
+  report.forEach((entry) => {
+    if (entry.type === 'outbound-rtp' && entry.kind === 'video') outbound = entry;
+    else if (entry.type === 'codec') codecs[entry.id] = entry.mimeType;
+    else if (entry.type === 'candidate-pair' && entry.nominated && entry.currentRoundTripTime != null) rtt = entry.currentRoundTripTime;
+  });
+  if (!outbound) return;
+
+  const parts = [];
+  if (outbound.frameWidth) parts.push(`${outbound.frameWidth}×${outbound.frameHeight}`);
+  if (outbound.framesPerSecond != null) parts.push(`${Math.round(outbound.framesPerSecond)} fps`);
+  if (lastBytes) {
+    const seconds = (outbound.timestamp - lastBytes.timestamp) / 1000;
+    if (seconds > 0) parts.push(`${(((outbound.bytesSent - lastBytes.bytes) * 8) / seconds / 1e6).toFixed(1)} Mbps`);
+  }
+  lastBytes = { bytes: outbound.bytesSent, timestamp: outbound.timestamp };
+  const codec = codecs[outbound.codecId];
+  if (codec) parts.push(codec.split('/')[1]);
+  if (rtt != null) parts.push(`${Math.round(rtt * 1000)} ms`);
+  if (outbound.qualityLimitationReason && outbound.qualityLimitationReason !== 'none') {
+    parts.push(`limited by ${outbound.qualityLimitationReason}`);
+  }
+  $('stats').textContent = parts.join(' · ');
+  $('stats').hidden = false;
+}
+
+function bindControls() {
+  for (const key of ['resolution', 'fps', 'bitrate', 'priority']) $(key).value = String(settings[key]);
+  $('voice').checked = settings.voice;
+
+  $('camera').onchange = async (event) => {
+    settings.camera = event.target.value;
+    save();
+    await acquireVideo().catch(() => toast('That camera could not be opened.'));
+    $('camera').value = settings.camera;
+  };
+  $('flip').onclick = () => {
+    const facing = videoTrack?.getSettings().facingMode;
+    $('camera').value = settings.camera = facing === 'user' ? 'environment' : 'user';
+    save();
+    acquireVideo().catch(() => toast('That camera could not be opened.'));
+  };
+  $('resolution').onchange = async (event) => {
+    settings.resolution = event.target.value;
+    save();
+    await changeVideoMode();
+    applyEncoding();
+  };
+  $('fps').onchange = async (event) => {
+    settings.fps = Number(event.target.value);
+    save();
+    await changeVideoMode();
+    applyEncoding();
+  };
+  $('bitrate').onchange = (event) => {
+    settings.bitrate = Number(event.target.value);
+    save();
+    applyEncoding();
+  };
+  $('priority').onchange = (event) => {
+    settings.priority = event.target.value;
+    save();
+    applyEncoding();
+  };
+  $('codec').onchange = (event) => {
+    settings.codec = event.target.value;
+    save();
+    try {
+      applyCodec();
+      negotiate();
+    } catch {
+      toast('That codec is not available.');
+    }
+  };
+  $('zoom').oninput = (event) => videoTrack?.applyConstraints({ advanced: [{ zoom: Number(event.target.value) }] }).catch(() => {});
+  $('torch').onchange = (event) => videoTrack?.applyConstraints({ advanced: [{ torch: event.target.checked }] }).catch(() => {});
+  $('voice').onchange = (event) => {
+    settings.voice = event.target.checked;
+    save();
+    if (settings.mic) setMic(true);
+  };
+  $('mic').onclick = () => setMic(!settings.mic);
+  $('openSettings').onclick = () => ($('sheet').hidden = !$('sheet').hidden);
+  $('closeSettings').onclick = () => ($('sheet').hidden = true);
+  $('dimButton').onclick = () => ($('dim').hidden = false);
+  $('dim').ondblclick = () => ($('dim').hidden = true);
+
+  let lastTap = 0;
+  $('dim').addEventListener('touchend', (event) => {
+    event.preventDefault();
+    if (event.timeStamp - lastTap < 400) $('dim').hidden = true;
+    lastTap = event.timeStamp;
+  });
+}
+
+async function begin() {
+  $('startError').hidden = true;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('startError').textContent = 'This browser cannot use the camera. On iPhone, open this page in Safari.';
+    $('startError').hidden = false;
+    return;
+  }
+  try {
+    await acquireVideo();
+  } catch (error) {
+    $('startError').textContent =
+      error.name === 'NotAllowedError'
+        ? 'Camera access was blocked. Allow it in your browser settings and try again.'
+        : `The camera could not be started (${error.name}).`;
+    $('startError').hidden = false;
+    return;
+  }
+
+  $('start').hidden = true;
+  $('live').hidden = false;
+  setStatus('Waiting for the desktop app', '');
+  store.set('room', room);
+  bindControls();
+  listCodecs();
+  await listCameras().catch(() => {});
+  if (settings.mic) await setMic(true);
+  await keepAwake();
+  iceServers = await fetch('config.json')
+    .then((response) => response.json())
+    .then((config) => config.iceServers)
+    .catch(() => []);
+  connectSocket();
+  setInterval(() => pollStats().catch(() => {}), 1000);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && recover());
+  navigator.mediaDevices.addEventListener?.('devicechange', () => listCameras().catch(() => {}));
+}
+
+function init() {
+  const remembered = store.get('room', null);
+  if (!room) {
+    $('landing').hidden = false;
+    if (remembered) {
+      $('resume').hidden = false;
+      $('resume').onclick = () => {
+        location.hash = remembered;
+        location.reload();
+      };
+    }
+    return;
+  }
+  $('start').hidden = false;
+  $('begin').onclick = begin;
+}
+
+init();

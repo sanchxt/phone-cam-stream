@@ -1,0 +1,107 @@
+# Phone Cam Stream
+
+Use your phone's camera as a real webcam on Windows. The phone side is a web page, so there is no phone app to install, no watermark and no resolution paywall.
+
+- **Phone:** open a page in the browser and tap **Start camera**.
+- **PC:** a small desktop app receives the video and registers a camera called **Phone Cam Stream**, which shows up in Zoom, Discord, OBS, Teams, browsers and anything else that lists webcams.
+- **Quality is set from the phone:** 720p to 4K, 24/30/60 fps, bitrate, codec, lens, zoom and light.
+- **Audio (optional):** send the phone's microphone to the PC, or delay your PC microphone so it lines up with the video.
+
+Video travels directly between the phone and the PC over your Wi-Fi (WebRTC, encrypted). The pairing server only helps the two find each other.
+
+## Requirements
+
+- Windows 11 (the virtual camera uses an API that Windows 10 does not have)
+- A phone with a current browser: Safari on iPhone, Chrome on Android
+- Phone and PC on the same network for the best quality
+
+## Install
+
+1. Download `PhoneCamStream-Setup-x.y.z.exe` from the [latest release](https://github.com/sanchxt/phone-cam-stream/releases/latest) and run it. The installer is not code-signed yet, so Windows SmartScreen will ask you to confirm (**More info → Run anyway**). It needs admin rights once, to register the virtual camera.
+2. Open **Phone Cam Stream**. It shows a QR code.
+3. Scan the code with your phone and tap **Start camera**. Allow camera access.
+4. In your video app, choose **Phone Cam Stream** as the camera.
+
+The phone remembers the PC. Next time, open the page again (add it to your home screen for one-tap access) with the desktop app running.
+
+## Things to know
+
+- **Keep the page open and the screen on.** Browsers stop the camera when the page goes to the background or the phone locks. The page keeps the screen awake for you; the moon button blacks out the screen to save battery while streaming. Plug the phone in for long sessions.
+- **What you get depends on the phone.** The page asks for the resolution and frame rate you pick, and shows what the camera actually delivered. Recent iPhones do 1080p at 60 fps from the back camera; 4K depends on the model and browser version.
+- **Every iPhone browser is Safari underneath,** so Chrome or Firefox on iOS behave the same as Safari.
+- **Portrait works,** with black bars at the sides. Turn on **Fill the frame** in the desktop app to crop instead.
+- If the network struggles, WebRTC lowers quality on its own. **When the network struggles** on the phone chooses whether sharpness or smoothness is kept.
+
+## Microphone
+
+Windows has no built-in way for an app to create a microphone, so audio features use a free virtual audio cable such as [VB-CABLE](https://vb-audio.com/Cable/).
+
+- **Phone microphone:** tap the mic button on the phone. In the desktop app set **Send it to** → `CABLE Input`, then pick `CABLE Output` as the microphone in your video app.
+- **Sync a PC microphone:** phone video arrives a little later than a microphone plugged into the PC. Turn on **Delay my mic to match the video**, pick your microphone, send it to `CABLE Input`, and use the suggested delay as a starting point. Pick `CABLE Output` as the microphone in your video app.
+
+## How it works
+
+```
+phone browser ──WebRTC (direct, over Wi-Fi)──► desktop app ──named pipe──► virtual camera ──► Zoom, OBS, ...
+      │                                            │
+      └──────────── pairing server (WebSocket) ────┘   only exchanges connection details
+```
+
+| Folder | What it is |
+| --- | --- |
+| `web/` | The phone page. Plain HTML, CSS and JavaScript, no build step. |
+| `server/` | Node server that serves `web/` and relays pairing messages. |
+| `desktop/` | Electron app: receives the stream, feeds the camera, handles audio. |
+| `vcam/` | C++ Media Foundation virtual camera (`PhoneCamSource.dll`) and the helper that registers it for the session. |
+| `tools/` | A simulated phone for development. |
+
+## Run your own pairing server
+
+The desktop app defaults to the public server at `https://cam.eravue.com`. To host your own:
+
+```
+docker compose up -d --build
+```
+
+This listens on `127.0.0.1:8787`. Put it behind HTTPS (phones only allow camera access on HTTPS pages); `deploy/nginx.conf` is a starting point. Then set the address in the desktop app under **App → Advanced → Pairing server**.
+
+Environment variables: `PORT`, `HOST`, `MAX_ROOMS`, and `ICE_SERVERS` (JSON array of WebRTC ICE servers, for example to add a TURN relay for use across networks).
+
+## Build from source
+
+You need Node.js 20 or newer and Visual Studio 2022 with the **Desktop development with C++** workload.
+
+```
+# virtual camera
+powershell -ExecutionPolicy Bypass -File vcam\build.ps1
+regsvr32 vcam\out\PhoneCamSource.dll        # from an administrator prompt, once
+
+# pairing server and phone page on http://localhost:8787
+cd server && npm install && npm start
+
+# desktop app, pointed at the local server
+cd desktop && npm install
+set PCS_SERVER=http://localhost:8787 && npm start
+
+# installer
+npm run dist
+```
+
+Keep the repository somewhere all users can read (not under your user profile) while developing: the Windows camera service loads the DLL under a service account.
+
+To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` from `desktop/` opens the phone page with a synthetic camera, and `node vcam/test/pattern.js` feeds a test pattern straight into the camera.
+
+## Troubleshooting
+
+- **The camera is missing from the list:** the desktop app must be running. It keeps running in the tray when you close the window.
+- **Black picture or the "waiting" card:** the phone is not connected. Check that the page is open and in the foreground.
+- **Stuck on "Connecting":** the phone and PC cannot reach each other directly. Put them on the same Wi-Fi, and turn off VPNs or "client isolation" on the router.
+- **Choppy video:** lower the resolution or frame rate, or move closer to the router. 5 GHz Wi-Fi helps a lot.
+
+## Credits
+
+The virtual camera follows the approach shown in [VCamSample](https://github.com/smourier/VCamSample) by Simon Mourier (MIT).
+
+## License
+
+[MIT](LICENSE)

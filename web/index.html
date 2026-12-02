@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Phone Cam">
+  <meta name="description" content="Use your phone's browser as a webcam on Windows. No phone app, no watermark.">
+  <title>Phone Cam Stream</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <video id="preview" playsinline muted autoplay></video>
+
+  <main id="landing" class="card-screen" hidden>
+    <img src="icon.svg" alt="" class="logo">
+    <h1>Phone Cam Stream</h1>
+    <p class="lead">Your phone's camera as a real webcam on Windows. No phone app and no watermark.</p>
+    <ol class="steps">
+      <li>Install the desktop app on your PC.</li>
+      <li>Scan the QR code it shows with this phone.</li>
+      <li>Pick <strong>Phone Cam Stream</strong> as the camera in any app.</li>
+    </ol>
+    <a class="button primary" href="https://github.com/sanchxt/phone-cam-stream/releases/latest">Get the desktop app</a>
+    <button class="button" id="resume" hidden>Reconnect to my PC</button>
+    <a class="quiet" href="https://github.com/sanchxt/phone-cam-stream">Open source on GitHub</a>
+  </main>
+
+  <main id="start" class="card-screen" hidden>
+    <img src="icon.svg" alt="" class="logo">
+    <h1>Ready to pair</h1>
+    <p class="lead">Keep this page open and the screen on while you use the camera. Plug the phone in for long sessions.</p>
+    <button class="button primary" id="begin">Start camera</button>
+    <p class="error" id="startError" hidden></p>
+  </main>
+
+  <div id="live" hidden>
+    <header id="hud">
+      <div class="pill"><span id="dot" class="dot"></span><span id="status">Starting</span></div>
+      <div class="pill mono" id="stats" hidden></div>
+    </header>
+
+    <nav id="controls">
+      <button class="round" id="flip" aria-label="Switch camera">
+        <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M9.5 12.5a3 3 0 0 1 5-1.5M14.5 14.5a3 3 0 0 1-5 1.5"/><path d="M14.6 9.2v1.9h-1.9M9.4 17.8v-1.9h1.9"/></svg>
+      </button>
+      <button class="round" id="mic" aria-label="Microphone" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+      </button>
+      <button class="round" id="openSettings" aria-label="Quality settings">
+        <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+      </button>
+      <button class="round" id="dimButton" aria-label="Dim the screen">
+        <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+      </button>
+    </nav>
+
+    <section id="sheet" hidden>
+      <div class="sheet-head">
+        <h2>Quality</h2>
+        <button class="text-button" id="closeSettings">Done</button>
+      </div>
+      <label class="row"><span>Camera</span><select id="camera"></select></label>
+      <label class="row"><span>Resolution</span>
+        <select id="resolution">
+          <option value="720p">720p</option>
+          <option value="1080p">1080p</option>
+          <option value="1440p">1440p</option>
+          <option value="4K">4K</option>
+        </select>
+      </label>
+      <label class="row"><span>Frame rate</span>
+        <select id="fps">
+          <option value="24">24 fps</option>
+          <option value="30">30 fps</option>
+          <option value="60">60 fps</option>
+        </select>
+      </label>
+      <label class="row"><span>Bitrate</span>
+        <select id="bitrate">
+          <option value="0">Auto</option>
+          <option value="4">4 Mbps</option>
+          <option value="8">8 Mbps</option>
+          <option value="12">12 Mbps</option>
+          <option value="20">20 Mbps</option>
+          <option value="30">30 Mbps</option>
+          <option value="50">50 Mbps</option>
+          <option value="80">80 Mbps</option>
+        </select>
+      </label>
+      <label class="row"><span>Codec</span><select id="codec"></select></label>
+      <label class="row"><span>When the network struggles</span>
+        <select id="priority">
+          <option value="maintain-resolution">Keep it sharp</option>
+          <option value="maintain-framerate">Keep it smooth</option>
+          <option value="balanced">Balanced</option>
+        </select>
+      </label>
+      <label class="row" id="zoomRow" hidden><span>Zoom</span><input type="range" id="zoom"></label>
+      <label class="row" id="torchRow" hidden><span>Light</span><input type="checkbox" id="torch" class="switch"></label>
+      <label class="row"><span>Clean up my voice<small>Echo and noise removal for the phone mic</small></span><input type="checkbox" id="voice" class="switch"></label>
+      <p class="actual" id="actual"></p>
+    </section>
+
+    <div id="dim" hidden><p>Streaming. Double-tap to wake.</p></div>
+  </div>
+
+  <div id="toast" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

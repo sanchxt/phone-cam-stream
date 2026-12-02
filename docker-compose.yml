@@ -1,0 +1,7 @@
+services:
+  phone-cam-stream:
+    build: .
+    container_name: phone-cam-stream
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8787:8787'

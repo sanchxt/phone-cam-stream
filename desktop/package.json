@@ -1,0 +1,61 @@
+{
+  "name": "phone-cam-stream",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Use your phone's browser as a Windows webcam.",
+  "author": "sanchxt",
+  "license": "MIT",
+  "homepage": "https://github.com/sanchxt/phone-cam-stream",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.sanchxt.phonecamstream",
+    "productName": "Phone Cam Stream",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../vcam/out",
+        "to": "vcam",
+        "filter": [
+          "PhoneCamSource.dll",
+          "phone-cam-host.exe"
+        ]
+      },
+      {
+        "from": "build/tray.png",
+        "to": "tray.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": false,
+      "include": "build/installer.nsh",
+      "artifactName": "PhoneCamStream-Setup-${version}.${ext}"
+    }
+  }
+}

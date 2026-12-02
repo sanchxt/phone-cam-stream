@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
+  <title>Phone Cam Stream</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="layout">
+    <section class="stage">
+      <div class="viewer">
+        <video id="preview" muted autoplay playsinline></video>
+        <div id="empty" class="empty">
+          <h1>Waiting for your phone</h1>
+          <p>Scan the code with your phone's camera, then tap <strong>Start camera</strong>.</p>
+        </div>
+        <div class="badges">
+          <span class="badge"><span id="dot" class="dot"></span><span id="status">Starting</span></span>
+          <span class="badge mono" id="stats" hidden></span>
+        </div>
+      </div>
+      <div class="notice" id="cameraNotice" hidden></div>
+      <div class="hint" id="usage">
+        In Zoom, Discord, OBS or your browser, choose <strong>Phone Cam Stream</strong> as the camera.
+        <span id="readers"></span>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <h2>Pair your phone</h2>
+        <div class="pair">
+          <img id="qr" alt="Pairing QR code">
+          <div class="pair-text">
+            <p>Scan once. The phone remembers this PC, so next time just open the page.</p>
+            <div class="buttons">
+              <button id="copy">Copy link</button>
+              <button id="newCode" class="ghost">New code</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Picture</h2>
+        <label class="row"><span>Fill the frame<small>Crops instead of adding black bars</small></span><input type="checkbox" id="fill" class="switch"></label>
+        <label class="row"><span>Mirror</span><input type="checkbox" id="mirror" class="switch"></label>
+      </section>
+
+      <section class="card">
+        <h2>Phone microphone</h2>
+        <label class="row"><span>Send it to</span><select id="phoneAudioOut"></select></label>
+        <label class="row"><span>Extra delay</span><span class="range"><input type="range" id="phoneAudioDelay" min="0" max="500" step="5"><output id="phoneAudioDelayValue"></output></span></label>
+        <p class="note" id="cableNote" hidden>
+          To use an audio source as a microphone in other apps, Windows needs a virtual audio cable.
+          <a href="#" data-open="https://vb-audio.com/Cable/">Install VB-CABLE</a> (free), then pick <strong>CABLE Input</strong> here and <strong>CABLE Output</strong> as the microphone in your app.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>Sync my PC microphone</h2>
+        <label class="row"><span>Delay my mic to match the video</span><input type="checkbox" id="micDelayOn" class="switch"></label>
+        <div id="micDelayBody">
+          <label class="row"><span>Microphone</span><select id="micIn"></select></label>
+          <label class="row"><span>Send it to</span><select id="micOut"></select></label>
+          <label class="row"><span>Delay</span><span class="range"><input type="range" id="micDelay" min="0" max="800" step="5"><output id="micDelayValue"></output></span></label>
+          <p class="note"><span id="suggestion">Connect your phone to get a suggested delay.</span> <a href="#" id="useSuggestion" hidden>Use it</a></p>
+          <p class="note warn" id="micWarning" hidden></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>App</h2>
+        <label class="row"><span>Keep running in the tray when closed</span><input type="checkbox" id="closeToTray" class="switch"></label>
+        <label class="row"><span>Start with Windows</span><input type="checkbox" id="launchAtLogin" class="switch"></label>
+        <details>
+          <summary>Advanced</summary>
+          <label class="stack"><span>Pairing server</span><input type="text" id="server" spellcheck="false"></label>
+          <button id="saveServer">Save and reconnect</button>
+        </details>
+        <p class="note foot"><span id="version"></span> · <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream">GitHub</a></p>
+      </section>
+    </aside>
+  </div>
+
+  <audio id="phoneAudioTap" muted></audio>
+  <div id="toast" hidden></div>
+  <script type="module" src="renderer.js"></script>
+</body>
+</html>

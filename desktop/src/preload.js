@@ -1,0 +1,58 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+const net = require('node:net');
+
+const PIPE = '\\\\.\\pipe\\PhoneCamStream.Frames';
+const MAGIC = 0x46534350;
+const readers = new Set();
+let readerListener = null;
+
+// The virtual camera inside Windows' camera service connects here to pull frames.
+const pipe = net.createServer((socket) => {
+  readers.add(socket);
+  readerListener?.(readers.size);
+  socket.on('error', () => {});
+  socket.on('close', () => {
+    readers.delete(socket);
+    readerListener?.(readers.size);
+  });
+});
+pipe.on('error', () => {});
+pipe.listen(PIPE);
+
+function idleReaders(size) {
+  const idle = [];
+  for (const socket of readers) if (socket.writableLength < size) idle.push(socket);
+  return idle;
+}
+
+contextBridge.exposeInMainWorld('api', {
+  settings: () => ipcRenderer.sendSync('settings:get'),
+  saveSettings: (patch) => ipcRenderer.send('settings:set', patch),
+  camera: () => ipcRenderer.invoke('camera:get'),
+  onCamera: (listener) => ipcRenderer.on('camera', (_event, state) => listener(state)),
+  qr: (text) => ipcRenderer.invoke('qr', text),
+  version: () => ipcRenderer.invoke('version'),
+  open: (url) => ipcRenderer.send('open', url),
+  frames: {
+    wanted: () => idleReaders(1).length > 0,
+    onReaders: (listener) => (readerListener = listener),
+    send(meta, bytes) {
+      const targets = idleReaders(bytes.byteLength);
+      if (!targets.length) return;
+      const header = Buffer.alloc(24);
+      header.writeUInt32LE(MAGIC, 0);
+      header.writeUInt32LE(meta.flags >>> 0, 4);
+      header.writeUInt32LE(meta.format >>> 0, 8);
+      header.writeUInt32LE(meta.width >>> 0, 12);
+      header.writeUInt32LE(meta.height >>> 0, 16);
+      header.writeUInt32LE(bytes.byteLength, 20);
+      const payload = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (const socket of targets) {
+        socket.write(header);
+        socket.write(payload);
+      }
+    },
+  },
+});
