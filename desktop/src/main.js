@@ -23,6 +23,23 @@ const DEFAULTS = {
   launchAtLogin: false,
 };
 
+// Installed outside the system drive: keep settings and cache beside the app instead of in the user profile.
+function useLocalDataFolder() {
+  if (!app.isPackaged) return;
+  const installDir = path.dirname(process.execPath);
+  const systemRoot = path.parse(process.env.SystemRoot || 'C:\\Windows').root;
+  if (path.parse(installDir).root.toLowerCase() === systemRoot.toLowerCase()) return;
+  const data = path.join(installDir, 'data');
+  try {
+    fs.mkdirSync(data, { recursive: true });
+    const probe = path.join(data, '.write-test');
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    app.setPath('userData', data);
+  } catch {}
+}
+useLocalDataFolder();
+
 const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
 const hostPath = app.isPackaged
   ? path.join(resources, 'vcam', 'phone-cam-host.exe')

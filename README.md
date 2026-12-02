@@ -22,6 +22,8 @@ Video travels directly between the phone and the PC over your Wi-Fi (WebRTC, enc
 3. Scan the code with your phone and tap **Start camera**. Allow camera access.
 4. In your video app, choose **Phone Cam Stream** as the camera.
 
+The installer lets you choose the folder. If you install to a drive other than the Windows drive, the app also keeps its settings and cache in a `data` folder beside itself instead of in your user profile.
+
 The phone remembers the PC. Next time, open the page again (add it to your home screen for one-tap access) with the desktop app running.
 
 ## Things to know
