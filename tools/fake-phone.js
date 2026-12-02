@@ -18,7 +18,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
-  const window = new BrowserWindow({ width: 420, height: 800, webPreferences: { backgroundThrottling: false } });
+  const window = new BrowserWindow({ width: 406, height: 883, webPreferences: { backgroundThrottling: false } });
   window.webContents.on('console-message', (event) => console.log(`[page] ${event.message}`));
   await window.loadURL(url);
   await window.webContents.executeJavaScript("document.getElementById('begin').click()", true);

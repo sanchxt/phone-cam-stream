@@ -10,6 +10,7 @@ const DEFAULTS = {
   priority: 'maintain-resolution',
   mic: false,
   voice: false,
+  rotation: 'auto',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -50,6 +51,8 @@ let wakeLock = null;
 let lastBytes = null;
 let toastTimer = 0;
 let acquiring = Promise.resolve();
+let deviceTurns = null;
+let rotationTimer = 0;
 
 function save() {
   store.set('settings', settings);
@@ -66,6 +69,64 @@ function toast(text) {
 function setStatus(text, state) {
   $('status').textContent = text;
   $('dot').className = `dot ${state || ''}`;
+}
+
+function showMode() {
+  $('modeResolution').textContent = settings.resolution;
+  $('modeRate').textContent = `${settings.fps} fps`;
+  for (const id of ['resolution', 'fps']) {
+    for (const button of $(id).children) button.setAttribute('aria-pressed', String(button.dataset.value === String(settings[id])));
+  }
+  $('rotation').value = settings.rotation;
+  $('turnLabel').textContent = { auto: 'Auto', 0: 'Off' }[settings.rotation] || `${settings.rotation}°`;
+}
+
+function openSheet(open) {
+  $('sheet').hidden = $('scrim').hidden = !open;
+}
+
+// ---------- rotation ----------
+// With the phone's rotation lock on, the browser keeps sending an upright-portrait picture however the phone is held.
+// The tilt sensor tells us how it is really held, and the desktop app turns the picture by the difference.
+
+function screenTurns() {
+  const angle = screen.orientation?.angle ?? window.orientation ?? 0;
+  return (((360 - angle) % 360) + 360) % 360 / 90;
+}
+
+function extraTurns() {
+  if (settings.rotation !== 'auto') return Number(settings.rotation) / 90;
+  if (deviceTurns === null) return 0;
+  return (deviceTurns - screenTurns() + 4) % 4;
+}
+
+function sendRotation() {
+  clearTimeout(rotationTimer);
+  rotationTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90 }), 300);
+}
+
+function onTilt(event) {
+  if (event.beta == null || event.gamma == null) return;
+  const beta = (event.beta * Math.PI) / 180;
+  const gamma = (event.gamma * Math.PI) / 180;
+  const downX = Math.cos(beta) * Math.sin(gamma);
+  const downY = -Math.sin(beta);
+  if (Math.hypot(downX, downY) < 0.5) return;
+
+  const angle = ((Math.atan2(downX, -downY) * 180) / Math.PI + 360) % 360;
+  const nearest = Math.round(angle / 90) % 4;
+  const offset = Math.abs(((angle - nearest * 90 + 540) % 360) - 180);
+  if (offset > 30 || nearest === deviceTurns) return;
+  deviceTurns = nearest;
+  sendRotation();
+}
+
+async function watchTilt(permission) {
+  const granted = await Promise.resolve(permission).catch(() => 'denied');
+  if (granted !== 'granted') return;
+  addEventListener('deviceorientation', onTilt);
+  screen.orientation?.addEventListener?.('change', sendRotation);
+  addEventListener('orientationchange', sendRotation);
 }
 
 function targetBitrate() {
@@ -293,6 +354,7 @@ async function onSignal(data) {
     await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
     for (const candidate of pendingCandidates.splice(0)) await pc.addIceCandidate(candidate).catch(() => {});
     applyEncoding();
+    sendRotation();
   } else if (data.kind === 'candidate') {
     if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
     else pendingCandidates.push(data.candidate);
@@ -385,8 +447,9 @@ async function pollStats() {
 }
 
 function bindControls() {
-  for (const key of ['resolution', 'fps', 'bitrate', 'priority']) $(key).value = String(settings[key]);
+  for (const key of ['bitrate', 'priority']) $(key).value = String(settings[key]);
   $('voice').checked = settings.voice;
+  showMode();
 
   $('camera').onchange = async (event) => {
     settings.camera = event.target.value;
@@ -400,17 +463,36 @@ function bindControls() {
     save();
     acquireVideo().catch(() => toast('That camera could not be opened.'));
   };
-  $('resolution').onchange = async (event) => {
-    settings.resolution = event.target.value;
+  $('resolution').onclick = async (event) => {
+    const value = event.target.dataset.value;
+    if (!value || value === settings.resolution) return;
+    settings.resolution = value;
     save();
+    showMode();
     await changeVideoMode();
     applyEncoding();
   };
-  $('fps').onchange = async (event) => {
-    settings.fps = Number(event.target.value);
+  $('fps').onclick = async (event) => {
+    const value = Number(event.target.dataset.value);
+    if (!value || value === settings.fps) return;
+    settings.fps = value;
     save();
+    showMode();
     await changeVideoMode();
     applyEncoding();
+  };
+  $('rotation').onchange = (event) => {
+    settings.rotation = event.target.value;
+    save();
+    showMode();
+    sendRotation();
+  };
+  $('turn').onclick = () => {
+    const order = ['auto', '90', '180', '270'];
+    settings.rotation = order[(order.indexOf(settings.rotation) + 1) % order.length];
+    save();
+    showMode();
+    sendRotation();
   };
   $('bitrate').onchange = (event) => {
     settings.bitrate = Number(event.target.value);
@@ -440,8 +522,8 @@ function bindControls() {
     if (settings.mic) setMic(true);
   };
   $('mic').onclick = () => setMic(!settings.mic);
-  $('openSettings').onclick = () => ($('sheet').hidden = !$('sheet').hidden);
-  $('closeSettings').onclick = () => ($('sheet').hidden = true);
+  $('openSettings').onclick = () => openSheet(true);
+  $('closeSettings').onclick = $('scrim').onclick = () => openSheet(false);
   $('dimButton').onclick = () => ($('dim').hidden = false);
   $('dim').ondblclick = () => ($('dim').hidden = true);
 
@@ -454,6 +536,7 @@ function bindControls() {
 }
 
 async function begin() {
+  const tiltPermission = window.DeviceOrientationEvent?.requestPermission ? DeviceOrientationEvent.requestPermission() : 'granted';
   $('startError').hidden = true;
   if (!navigator.mediaDevices?.getUserMedia) {
     $('startError').textContent = 'This browser cannot use the camera. On iPhone, open this page in Safari.';
@@ -476,6 +559,7 @@ async function begin() {
   setStatus('Waiting for the desktop app', '');
   store.set('room', room);
   bindControls();
+  watchTilt(tiltPermission);
   listCodecs();
   await listCameras().catch(() => {});
   if (settings.mic) await setMic(true);
@@ -496,6 +580,7 @@ function init() {
     $('landing').hidden = false;
     if (remembered) {
       $('resume').hidden = false;
+      $('download').classList.remove('primary');
       $('resume').onclick = () => {
         location.hash = remembered;
         location.reload();

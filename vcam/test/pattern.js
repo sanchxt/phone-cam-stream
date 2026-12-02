@@ -1,7 +1,7 @@
 'use strict';
 
 // Feeds a moving test pattern to the virtual camera so it can be checked without a phone.
-// Usage: node pattern.js [width] [height] [fps] [seconds]
+// Usage: node pattern.js [width] [height] [fps] [seconds] [flags]
 
 const net = require('node:net');
 const path = require('node:path');
@@ -11,6 +11,7 @@ const width = Number(process.argv[2] || 1280);
 const height = Number(process.argv[3] || 720);
 const fps = Number(process.argv[4] || 30);
 const seconds = Number(process.argv[5] || 0);
+const flags = Number(process.argv[6] || 0);
 
 const PIPE = '\\\\.\\pipe\\PhoneCamStream.Frames';
 const cw = (width + 1) >> 1;
@@ -42,7 +43,7 @@ setInterval(() => {
   if (!clients.size) return;
   const packet = Buffer.alloc(24 + size);
   packet.writeUInt32LE(0x46534350, 0);
-  packet.writeUInt32LE(0, 4);
+  packet.writeUInt32LE(flags, 4);
   packet.writeUInt32LE(0, 8);
   packet.writeUInt32LE(width, 12);
   packet.writeUInt32LE(height, 16);

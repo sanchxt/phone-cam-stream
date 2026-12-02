@@ -28,11 +28,12 @@ The phone remembers the PC. Next time, open the page again (add it to your home 
 
 ## Things to know
 
-- **Keep the page open and the screen on.** Browsers stop the camera when the page goes to the background or the phone locks. The page keeps the screen awake for you; the moon button blacks out the screen to save battery while streaming. Plug the phone in for long sessions.
+- **Keep the page open and the screen on.** Browsers stop the camera when the page goes to the background or the phone locks. The page keeps the screen awake for you; **Dim** blacks out the screen to save battery while streaming. Plug the phone in for long sessions.
 - **What you get depends on the phone.** The page asks for the resolution and frame rate you pick, and shows what the camera actually delivered. Recent iPhones do 1080p at 60 fps from the back camera; 4K depends on the model and browser version.
 - **Every iPhone browser is Safari underneath,** so Chrome or Firefox on iOS behave the same as Safari.
+- **The picture turns with the phone.** Hold it sideways for a normal 16:9 picture, even with Portrait Orientation Lock on (the page asks for motion access for this). If it ever comes out sideways, use **Rotate** on the phone or in the desktop app.
 - **Portrait works,** with black bars at the sides. Turn on **Fill the frame** in the desktop app to crop instead.
-- If the network struggles, WebRTC lowers quality on its own. **When the network struggles** on the phone chooses whether sharpness or smoothness is kept.
+- If the network struggles, WebRTC lowers quality on its own. **If Wi-Fi struggles** on the phone chooses whether sharpness or smoothness is kept.
 
 ## Microphone
 

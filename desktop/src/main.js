@@ -13,6 +13,7 @@ const DEFAULTS = {
   room: null,
   fill: false,
   mirror: false,
+  rotate: 0,
   phoneAudioOut: 'off',
   phoneAudioDelay: 0,
   micDelayOn: false,
@@ -104,12 +105,12 @@ function showWindow() {
 
 function createWindow() {
   window = new BrowserWindow({
-    width: 1060,
+    width: 1120,
     height: 720,
-    minWidth: 900,
-    minHeight: 620,
+    minWidth: 940,
+    minHeight: 640,
     show: !process.argv.includes('--hidden'),
-    backgroundColor: '#0b0d10',
+    backgroundColor: '#09090b',
     autoHideMenuBar: true,
     icon: trayIcon,
     webPreferences: {

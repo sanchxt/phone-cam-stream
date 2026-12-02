@@ -10,6 +10,7 @@ namespace pcs
 
 	enum : uint32_t { kFormatNV12 = 0, kFormatI420 = 1 };
 	enum : uint32_t { kFlagMirror = 1, kFlagFill = 2 };
+	constexpr uint32_t kRotationShift = 2; // bits 2-3: clockwise quarter turns
 
 #pragma pack(push, 1)
 	struct FrameHeader

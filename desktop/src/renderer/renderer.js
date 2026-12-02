@@ -24,6 +24,8 @@ let micRoute = null;
 let lastStats = null;
 let suggestedDelay = 0;
 let toastTimer = 0;
+let phoneTurns = 0;
+let pairingOpen = false;
 
 function save(patch) {
   Object.assign(settings, patch);
@@ -61,8 +63,27 @@ async function showPairing() {
 
 // ---------- frames to the virtual camera ----------
 
+function turns() {
+  return (phoneTurns + settings.rotate) & 3;
+}
+
 function frameFlags() {
-  return (settings.mirror ? 1 : 0) | (settings.fill ? 2 : 0);
+  return (settings.mirror ? 1 : 0) | (settings.fill ? 2 : 0) | (turns() << 2);
+}
+
+function showPicture() {
+  const preview = $('preview');
+  preview.classList.toggle('sideways', turns() % 2 === 1);
+  preview.style.transform = `translate(-50%, -50%) scaleX(${settings.mirror ? -1 : 1}) rotate(${turns() * 90}deg)`;
+  $('rotateValue').textContent = `${settings.rotate * 90}°`;
+}
+
+function showOverlay() {
+  const live = performance.now() - lastFrameAt < 1500;
+  $('empty').hidden = live && !pairingOpen;
+  $('showPairing').textContent = pairingOpen ? 'Hide QR code' : 'Show QR code';
+  $('showPairing').disabled = !live;
+  return live;
 }
 
 function rgbaToNV12(rgba, width, height, out) {
@@ -94,15 +115,15 @@ function buildPlaceholder() {
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d');
   const gradient = context.createRadialGradient(width / 2, 160, 40, width / 2, 300, 760);
-  gradient.addColorStop(0, '#16212a');
-  gradient.addColorStop(1, '#0b0d10');
+  gradient.addColorStop(0, '#1f1f23');
+  gradient.addColorStop(1, '#09090b');
   context.fillStyle = gradient;
   context.fillRect(0, 0, width, height);
   context.textAlign = 'center';
-  context.fillStyle = '#f2f4f7';
+  context.fillStyle = '#fafafa';
   context.font = '600 52px "Segoe UI", sans-serif';
   context.fillText('Phone Cam Stream', width / 2, 340);
-  context.fillStyle = '#9aa4b2';
+  context.fillStyle = '#a1a1aa';
   context.font = '30px "Segoe UI", sans-serif';
   context.fillText('Waiting for the phone to connect', width / 2, 400);
   const bytes = new Uint8Array(frameBytes(width, height));
@@ -271,10 +292,13 @@ function closePeer() {
   phoneTrack = null;
   lastStats = null;
   lastFrameAt = 0;
+  phoneTurns = 0;
+  pairingOpen = false;
   buildPhoneAudio();
   $('preview').srcObject = null;
-  $('empty').hidden = false;
   $('stats').hidden = true;
+  showPicture();
+  showOverlay();
 }
 
 function createPeer(id) {
@@ -327,6 +351,9 @@ async function onSignal(data) {
   } else if (data.kind === 'candidate' && pc && data.session === session) {
     if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
     else pendingCandidates.push(data.candidate);
+  } else if (data.kind === 'state' && data.session === session) {
+    phoneTurns = (Math.round(Number(data.rotation) / 90) || 0) & 3;
+    showPicture();
   }
 }
 
@@ -369,8 +396,7 @@ async function connect() {
 }
 
 async function pollStats() {
-  const live = performance.now() - lastFrameAt < 1500;
-  $('empty').hidden = live;
+  const live = showOverlay();
   if (!pc || pc.connectionState !== 'connected') return;
 
   const report = await pc.getStats();
@@ -443,13 +469,26 @@ async function init() {
   if (!settings.room) save({ room: newRoom() });
 
   bindToggle('fill');
-  bindToggle('mirror', () => $('preview').classList.toggle('mirrored', settings.mirror));
+  bindToggle('mirror', showPicture);
   bindToggle('closeToTray');
   bindToggle('launchAtLogin');
   bindToggle('micDelayOn', buildMicDelay);
   bindDelay('phoneAudioDelay', () => phoneRoute);
   bindDelay('micDelay', () => micRoute);
-  $('preview').classList.toggle('mirrored', settings.mirror);
+  settings.rotate = Number(settings.rotate) & 3;
+  showPicture();
+  $('rotateLeft').onclick = () => {
+    save({ rotate: (settings.rotate + 3) & 3 });
+    showPicture();
+  };
+  $('rotateRight').onclick = () => {
+    save({ rotate: (settings.rotate + 1) & 3 });
+    showPicture();
+  };
+  $('showPairing').onclick = () => {
+    pairingOpen = !pairingOpen;
+    showOverlay();
+  };
 
   $('phoneAudioOut').onchange = () => {
     save({ phoneAudioOut: $('phoneAudioOut').value });
@@ -496,7 +535,7 @@ async function init() {
   api.onCamera(showCamera);
   showCamera(await api.camera());
   api.frames.onReaders((count) => {
-    $('readers').textContent = count ? 'An app is using the camera right now.' : '';
+    $('readers').hidden = !count;
     lastFrameAt || sendPlaceholder();
   });
   $('version').textContent = `Version ${await api.version()}`;

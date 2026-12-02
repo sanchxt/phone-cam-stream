@@ -87,8 +87,91 @@ namespace pcs
 		}
 	}
 
+	namespace
+	{
+		void RotatePlane(const Plane& src, uint8_t* dst, int turns)
+		{
+			const int w = src.width;
+			const int h = src.height;
+			if (turns == 2)
+			{
+				for (int y = 0; y < h; y++)
+				{
+					const uint8_t* s = src.data + (size_t)(h - 1 - y) * src.stride + (size_t)(w - 1) * src.step;
+					uint8_t* d = dst + (size_t)y * w;
+					for (int x = 0; x < w; x++, s -= src.step)
+						d[x] = *s;
+				}
+				return;
+			}
+
+			// Output is h wide and w tall. Walk the source row by row so reads stay sequential.
+			for (int y = 0; y < h; y++)
+			{
+				const uint8_t* s = src.data + (size_t)y * src.stride;
+				if (turns == 1)
+				{
+					uint8_t* d = dst + (h - 1 - y);
+					for (int x = 0; x < w; x++, s += src.step, d += h)
+						*d = *s;
+				}
+				else
+				{
+					uint8_t* d = dst + (size_t)(w - 1) * h + y;
+					for (int x = 0; x < w; x++, s += src.step, d -= h)
+						*d = *s;
+				}
+			}
+		}
+
+		void Rotate(const Frame& in, Frame& out, int turns)
+		{
+			const int w = (int)in.width;
+			const int h = (int)in.height;
+			const int cw = (w + 1) / 2;
+			const int ch = (h + 1) / 2;
+			const bool swap = turns != 2;
+			const uint8_t* base = in.data.data();
+
+			out.flags = in.flags;
+			out.format = kFormatI420;
+			out.width = swap ? h : w;
+			out.height = swap ? w : h;
+			out.data.resize(FrameSize(out.width, out.height));
+
+			Plane luma = { base, w, h, w, 1 };
+			Plane u, v;
+			if (in.format == kFormatI420)
+			{
+				u = { base + (size_t)w * h, cw, ch, cw, 1 };
+				v = { base + (size_t)w * h + (size_t)cw * ch, cw, ch, cw, 1 };
+			}
+			else
+			{
+				u = { base + (size_t)w * h, cw, ch, cw * 2, 2 };
+				v = { base + (size_t)w * h + 1, cw, ch, cw * 2, 2 };
+			}
+
+			uint8_t* dst = out.data.data();
+			RotatePlane(luma, dst, turns);
+			RotatePlane(u, dst + (size_t)w * h, turns);
+			RotatePlane(v, dst + (size_t)w * h + (size_t)cw * ch, turns);
+		}
+	}
+
 	void RenderNV12(const Frame* frame, uint8_t* dst, int pitch, int width, int height)
 	{
+		thread_local Frame rotated;
+		if (frame && frame->width && frame->height && frame->data.size() >= FrameSize(frame->width, frame->height))
+		{
+			const int turns = (frame->flags >> kRotationShift) & 3;
+			if (turns)
+			{
+				Rotate(*frame, rotated, turns);
+				frame = &rotated;
+			}
+		}
+
 		if (!frame || !frame->width || !frame->height || frame->data.size() < FrameSize(frame->width, frame->height))
 		{
 			Fill(dst, pitch, width, height);
