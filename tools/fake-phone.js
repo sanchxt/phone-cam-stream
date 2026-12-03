@@ -2,6 +2,7 @@
 
 // Stands in for a phone during development: opens the phone page with Chromium's synthetic camera and microphone.
 // Usage (from desktop/): npx electron ../tools/fake-phone.js "http://localhost:8787/#<pairing code>"
+// The synthetic camera can zoom, like a phone's. Set FAKE_ZOOM=0 to act like a camera that cannot.
 
 const { app, BrowserWindow, session } = require('electron');
 
@@ -21,6 +22,15 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({ width: 406, height: 883, webPreferences: { backgroundThrottling: false } });
   window.webContents.on('console-message', (event) => console.log(`[page] ${event.message}`));
   await window.loadURL(url);
+  if (process.env.FAKE_ZOOM !== '0') {
+    // Desktop Chromium only exposes zoom when the page asks for it; phones expose it without asking.
+    await window.webContents.executeJavaScript(
+      `const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+       navigator.mediaDevices.getUserMedia = (wanted) => open(wanted.video ? { ...wanted, video: { ...wanted.video, zoom: true } } : wanted);
+       true;`,
+      true
+    );
+  }
   await window.webContents.executeJavaScript("document.getElementById('begin').click()", true);
 });
 

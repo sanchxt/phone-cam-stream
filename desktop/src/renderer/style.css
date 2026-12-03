@@ -114,7 +114,8 @@ a:hover {
   container-type: size;
 }
 
-#preview {
+#preview,
+#processed {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -124,7 +125,8 @@ a:hover {
   transform: translate(-50%, -50%);
 }
 
-#preview.sideways {
+#preview.sideways,
+#processed.sideways {
   width: 100cqh;
   height: 100cqw;
 }
@@ -263,6 +265,14 @@ h2 {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+h2 a {
+  float: right;
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .row {

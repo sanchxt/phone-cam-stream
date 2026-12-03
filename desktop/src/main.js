@@ -14,6 +14,16 @@ const DEFAULTS = {
   fill: false,
   mirror: false,
   rotate: 0,
+  zoom: 1,
+  sharpen: 0,
+  blur: false,
+  blurAmount: 50,
+  look: 'none',
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  warmth: 0,
+  tint: 0,
   phoneAudioOut: 'off',
   phoneAudioDelay: 0,
   micDelayOn: false,
@@ -53,6 +63,7 @@ let window = null;
 let tray = null;
 let host = null;
 let quitting = false;
+let saveTimer = null;
 let camera = { state: 'starting', detail: '' };
 
 function loadSettings() {
@@ -62,10 +73,21 @@ function loadSettings() {
 }
 
 function saveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   try {
     fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
   } catch {}
+}
+
+// Sliders report every step while they are dragged, so wait for them to settle before writing the file.
+function saveSettingsSoon() {
+  saveTimer ||= setTimeout(saveSettings, 400);
+}
+
+function isVisible() {
+  return Boolean(window && window.isVisible() && !window.isMinimized());
 }
 
 function setCamera(state, detail = '') {
@@ -131,6 +153,9 @@ function createWindow() {
     window.hide();
   });
   window.on('closed', () => (window = null));
+  for (const change of ['show', 'hide', 'minimize', 'restore']) {
+    window.on(change, () => window?.webContents.send('visible', isVisible()));
+  }
 }
 
 function createTray() {
@@ -166,12 +191,13 @@ if (!app.requestSingleInstanceLock()) {
       for (const key of Object.keys(patch)) {
         if (key in DEFAULTS && !(key === 'server' && SERVER_OVERRIDE)) settings[key] = patch[key];
       }
-      saveSettings();
+      saveSettingsSoon();
       if ('launchAtLogin' in patch) {
         app.setLoginItemSettings({ openAtLogin: Boolean(settings.launchAtLogin), args: ['--hidden'] });
       }
     });
     ipcMain.handle('camera:get', () => camera);
+    ipcMain.handle('visible', isVisible);
     ipcMain.handle('qr', (_event, text) => QRCode.toDataURL(String(text), { margin: 1, width: 440, errorCorrectionLevel: 'M' }));
     ipcMain.handle('version', () => app.getVersion());
     ipcMain.on('open', (_event, url) => {
@@ -185,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    if (saveTimer) saveSettings();
     host?.stdin.end();
   });
   app.on('window-all-closed', () => app.quit());

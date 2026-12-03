@@ -5,6 +5,7 @@ Use your phone's camera as a real webcam on Windows. The phone side is a web pag
 - **Phone:** open a page in the browser and tap **Start camera**.
 - **PC:** a small desktop app receives the video and registers a camera called **Phone Cam Stream**, which shows up in Zoom, Discord, OBS, Teams, browsers and anything else that lists webcams.
 - **Quality is set from the phone:** 720p to 4K, 24/30/60 fps, bitrate, codec, lens, zoom and light.
+- **The picture is finished on the PC:** zoom, sharpening, color (looks, brightness, contrast, saturation, warmth, tint) and background blur, all in the desktop app.
 - **Audio (optional):** send the phone's microphone to the PC, or delay your PC microphone so it lines up with the video.
 
 Video travels directly between the phone and the PC over your Wi-Fi (WebRTC, encrypted). The pairing server only helps the two find each other.
@@ -33,6 +34,8 @@ The phone remembers the PC. Next time, open the page again (add it to your home 
 - **Every iPhone browser is Safari underneath,** so Chrome or Firefox on iOS behave the same as Safari.
 - **The picture turns with the phone.** Hold it sideways for a normal 16:9 picture, even with Portrait Orientation Lock on (the page asks for motion access for this). If it ever comes out sideways, use **Rotate** on the phone or in the desktop app.
 - **Portrait works,** with black bars at the sides. Turn on **Fill the frame** in the desktop app to crop instead.
+- **Zoom works from either side.** The slider in the desktop app drives the phone's own camera zoom when the phone's browser offers it, and the two sliders stay in step. Otherwise it crops the picture on the PC, up to 4×.
+- **Effects run on the PC's graphics card** and only while one is switched on; with everything off, frames go straight through as before. Background blur finds you with a small on-device model, so nothing leaves the PC. The top bar shows what the effects cost per frame. Double-click a slider to reset it.
 - If the network struggles, WebRTC lowers quality on its own. **If Wi-Fi struggles** on the phone chooses whether sharpness or smoothness is kept.
 
 ## Microphone
@@ -54,7 +57,7 @@ phone browser ──WebRTC (direct, over Wi-Fi)──► desktop app ──named
 | --- | --- |
 | `web/` | The phone page. Plain HTML, CSS and JavaScript, no build step. |
 | `server/` | Node server that serves `web/` and relays pairing messages. |
-| `desktop/` | Electron app: receives the stream, feeds the camera, handles audio. |
+| `desktop/` | Electron app: receives the stream, applies zoom and effects, feeds the camera, handles audio. |
 | `vcam/` | C++ Media Foundation virtual camera (`PhoneCamSource.dll`) and the helper that registers it for the session. |
 | `tools/` | A simulated phone for development. |
 
@@ -92,7 +95,7 @@ npm run dist
 
 Keep the repository somewhere all users can read (not under your user profile) while developing: the Windows camera service loads the DLL under a service account.
 
-To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` from `desktop/` opens the phone page with a synthetic camera, and `node vcam/test/pattern.js` feeds a test pattern straight into the camera.
+To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` from `desktop/` opens the phone page with a synthetic camera, and `node vcam/test/pattern.js` feeds a test pattern straight into the camera. The synthetic camera can zoom like a phone's; set `FAKE_ZOOM=0` to try the desktop app's own digital zoom instead.
 
 ## Troubleshooting
 
@@ -104,6 +107,8 @@ To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` 
 ## Credits
 
 The virtual camera follows the approach shown in [VCamSample](https://github.com/smourier/VCamSample) by Simon Mourier (MIT).
+
+Background blur uses [MediaPipe](https://github.com/google-ai-edge/mediapipe) Image Segmenter and its selfie segmentation model, both by Google (Apache 2.0). It is pinned to version 0.10.21 on purpose: later releases report usage metrics to Google.
 
 ## License
 

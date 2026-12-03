@@ -1,6 +1,6 @@
 {
   "name": "phone-cam-stream",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Use your phone's browser as a Windows webcam.",
   "author": "sanchxt",
@@ -12,6 +12,7 @@
     "dist": "electron-builder --win --x64 --publish never"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
@@ -23,7 +24,9 @@
     "productName": "Phone Cam Stream",
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/@mediapipe/tasks-vision/**/*.{cjs,map,ts,md}",
+      "!node_modules/@mediapipe/tasks-vision/wasm/*nosimd*"
     ],
     "extraResources": [
       {

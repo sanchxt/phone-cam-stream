@@ -1,11 +1,15 @@
+import { createPicture } from './picture.js';
+
 const api = window.api;
 const settings = api.settings();
 const $ = (id) => document.getElementById(id);
+const picture = createPicture($('processed'), () => blurFailed());
 
 const FORMAT_NV12 = 0;
 const FORMAT_I420 = 1;
 const ORIENTATION_EXTENSION = 'urn:3gpp:video-orientation';
 const CABLE_PATTERN = /cable input|voicemeeter/i;
+const COLOR = ['brightness', 'contrast', 'saturation', 'warmth', 'tint'];
 
 let socket = null;
 let socketRetry = 0;
@@ -26,6 +30,13 @@ let suggestedDelay = 0;
 let toastTimer = 0;
 let phoneTurns = 0;
 let pairingOpen = false;
+let phoneZoom = null;
+let zoomTimer = 0;
+let zoomTouchedAt = 0;
+let effects = false;
+let effectsBroken = false;
+let blurReady = false;
+let windowVisible = true;
 
 function save(patch) {
   Object.assign(settings, patch);
@@ -71,11 +82,101 @@ function frameFlags() {
   return (settings.mirror ? 1 : 0) | (settings.fill ? 2 : 0) | (turns() << 2);
 }
 
+function pictureOptions() {
+  return {
+    zoom: phoneZoom ? 1 : settings.zoom,
+    turns: turns(),
+    sharpen: settings.sharpen / 100,
+    blur: settings.blur && blurReady ? settings.blurAmount / 100 : 0,
+    look: settings.look,
+    brightness: settings.brightness / 100,
+    contrast: settings.contrast / 100,
+    saturation: settings.saturation / 100,
+    warmth: settings.warmth / 100,
+    tint: settings.tint / 100,
+  };
+}
+
+// Frames only take the slower route through the GPU while something actually changes the picture.
 function showPicture() {
-  const preview = $('preview');
-  preview.classList.toggle('sideways', turns() % 2 === 1);
-  preview.style.transform = `translate(-50%, -50%) scaleX(${settings.mirror ? -1 : 1}) rotate(${turns() * 90}deg)`;
+  const options = pictureOptions();
+  const graded = options.look !== 'none' || COLOR.some((key) => settings[key] !== 0);
+  effects = !effectsBroken && (options.zoom > 1 || options.sharpen > 0 || options.blur > 0 || graded);
+  $('preview').hidden = effects;
+  $('processed').hidden = !effects;
+  $('resetColor').hidden = !graded;
+  for (const element of [$('preview'), $('processed')]) {
+    element.classList.toggle('sideways', turns() % 2 === 1);
+    element.style.transform = `translate(-50%, -50%) scaleX(${settings.mirror ? -1 : 1}) rotate(${turns() * 90}deg)`;
+  }
   $('rotateValue').textContent = `${settings.rotate * 90}°`;
+}
+
+function showZoom() {
+  const slider = $('zoom');
+  const range = phoneZoom || { min: 1, max: 4, step: 0.05, value: settings.zoom };
+  Object.assign(slider, { min: range.min, max: range.max, step: range.step, value: range.value });
+  // Some cameras count zoom from 100 rather than 1.
+  const times = range.min >= 10 ? range.value / range.min : range.value;
+  $('zoomValue').textContent = `${times.toFixed(1)}×`;
+  $('zoomHint').textContent = phoneZoom ? 'Phone camera' : 'Digital crop';
+}
+
+function onZoom() {
+  const value = Number($('zoom').value);
+  if (phoneZoom) {
+    phoneZoom.value = value;
+    zoomTouchedAt = performance.now();
+    zoomTimer ||= setTimeout(() => {
+      zoomTimer = 0;
+      if (phoneZoom && session) signal({ kind: 'control', session, zoom: phoneZoom.value });
+    }, 100);
+  } else {
+    save({ zoom: value });
+  }
+  showZoom();
+  showPicture();
+}
+
+function onPhoneZoom(zoom) {
+  const usable = zoom && [zoom.min, zoom.max, zoom.value].every(Number.isFinite) && zoom.max > zoom.min;
+  if (!usable) phoneZoom = null;
+  else {
+    // While the slider here is being dragged, the phone's reports lag behind it.
+    const dragging = phoneZoom && performance.now() - zoomTouchedAt < 1000;
+    const value = dragging ? phoneZoom.value : Math.min(zoom.max, Math.max(zoom.min, zoom.value));
+    phoneZoom = { min: zoom.min, max: zoom.max, step: zoom.step > 0 ? zoom.step : 0.1, value };
+  }
+  showZoom();
+  showPicture();
+}
+
+async function startBlur() {
+  $('blurAmountRow').hidden = !settings.blur;
+  showPicture();
+  if (!settings.blur || blurReady) return;
+  try {
+    await picture.loadBlur(api.blurFiles);
+    blurReady = true;
+  } catch (error) {
+    console.error(error);
+    blurFailed();
+  }
+  showPicture();
+}
+
+function blurFailed() {
+  blurReady = false;
+  $('effectsWarning').textContent = 'Background blur could not be started on this PC.';
+  $('effectsWarning').hidden = false;
+  showPicture();
+}
+
+function effectsFailed() {
+  effectsBroken = true;
+  $('effectsWarning').textContent = "Effects need a graphics card this PC does not have, so the picture is sent as it is.";
+  $('effectsWarning').hidden = false;
+  showPicture();
 }
 
 function showOverlay() {
@@ -180,7 +281,18 @@ async function startVideo(track) {
     if (done) break;
     try {
       lastFrameAt = performance.now();
-      if (api.frames.wanted()) await sendFrame(frame);
+      const wanted = api.frames.wanted();
+      if (effects && (wanted || windowVisible)) {
+        const result = picture.render(frame, pictureOptions(), wanted, windowVisible);
+        if (!result) {
+          effectsFailed();
+          if (wanted) await sendFrame(frame);
+        } else if (result.bytes) {
+          api.frames.send({ flags: frameFlags(), format: FORMAT_NV12, width: result.width, height: result.height }, result.bytes);
+        }
+      } else if (wanted) {
+        await sendFrame(frame);
+      }
     } catch (error) {
       console.error(error);
     } finally {
@@ -293,10 +405,12 @@ function closePeer() {
   lastStats = null;
   lastFrameAt = 0;
   phoneTurns = 0;
+  phoneZoom = null;
   pairingOpen = false;
   buildPhoneAudio();
   $('preview').srcObject = null;
   $('stats').hidden = true;
+  showZoom();
   showPicture();
   showOverlay();
 }
@@ -353,7 +467,7 @@ async function onSignal(data) {
     else pendingCandidates.push(data.candidate);
   } else if (data.kind === 'state' && data.session === session) {
     phoneTurns = (Math.round(Number(data.rotation) / 90) || 0) & 3;
-    showPicture();
+    onPhoneZoom(data.zoom);
   }
 }
 
@@ -423,7 +537,7 @@ async function pollStats() {
       const buffer = ((inbound.jitterBufferDelay - lastStats.jitterBufferDelay) / emitted) * 1000;
       const decode = ((inbound.totalDecodeTime - lastStats.totalDecodeTime) / decoded) * 1000;
       const frameTime = 1000 / Math.max(inbound.framesPerSecond || 30, 1);
-      const estimate = buffer + decode + rtt * 500 + 60 + frameTime;
+      const estimate = buffer + decode + rtt * 500 + 60 + frameTime + (effects ? picture.cost() : 0);
       suggestedDelay = suggestedDelay ? suggestedDelay * 0.8 + estimate * 0.2 : estimate;
       const rounded = Math.round(suggestedDelay / 5) * 5;
       parts.push(`~${rounded} ms delay`);
@@ -434,6 +548,7 @@ async function pollStats() {
   lastStats = inbound;
   const codec = codecs[inbound.codecId];
   if (codec) parts.push(codec.split('/')[1]);
+  if (effects && picture.cost()) parts.push(`effects ${picture.cost().toFixed(1)} ms`);
   $('stats').textContent = parts.join(' · ');
   $('stats').hidden = !live;
 }
@@ -459,6 +574,23 @@ function bindDelay(id, route) {
   };
 }
 
+// Double-click a slider to put it back where it started.
+function bindSlider(id, format, after) {
+  const input = $(id);
+  const show = () => ($(`${id}Value`).textContent = format(Number(input.value)));
+  input.value = settings[id];
+  show();
+  input.oninput = () => {
+    show();
+    save({ [id]: Number(input.value) });
+    after();
+  };
+  input.ondblclick = () => {
+    input.value = input.defaultValue;
+    input.oninput();
+  };
+}
+
 function showCamera(state) {
   $('cameraNotice').hidden = state.state !== 'error';
   $('cameraNotice').textContent = state.detail;
@@ -476,7 +608,33 @@ async function init() {
   bindDelay('phoneAudioDelay', () => phoneRoute);
   bindDelay('micDelay', () => micRoute);
   settings.rotate = Number(settings.rotate) & 3;
-  showPicture();
+  settings.zoom = Math.min(4, Math.max(1, Number(settings.zoom) || 1));
+
+  const signed = (value) => (value > 0 ? `+${value}` : String(value));
+  bindSlider('sharpen', (value) => (value ? String(value) : 'Off'), showPicture);
+  bindSlider('blurAmount', String, showPicture);
+  for (const id of COLOR) bindSlider(id, signed, showPicture);
+  bindToggle('blur', startBlur);
+  $('look').value = settings.look;
+  $('look').onchange = () => {
+    save({ look: $('look').value });
+    showPicture();
+  };
+  $('resetColor').onclick = (event) => {
+    event.preventDefault();
+    save({ look: 'none', ...Object.fromEntries(COLOR.map((key) => [key, 0])) });
+    $('look').value = 'none';
+    for (const id of COLOR) $(id).ondblclick();
+  };
+  $('zoom').oninput = onZoom;
+  $('zoom').ondblclick = () => {
+    $('zoom').value = $('zoom').min;
+    onZoom();
+  };
+  api.onVisible((visible) => (windowVisible = visible));
+  windowVisible = await api.visible();
+  showZoom();
+  startBlur();
   $('rotateLeft').onclick = () => {
     save({ rotate: (settings.rotate + 3) & 3 });
     showPicture();

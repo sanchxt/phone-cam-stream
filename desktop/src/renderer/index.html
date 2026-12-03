@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
   <title>Phone Cam Stream</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -16,6 +16,7 @@
 
       <div class="viewer">
         <video id="preview" muted autoplay playsinline></video>
+        <canvas id="processed" hidden></canvas>
         <div id="empty" class="empty">
           <div class="pair">
             <img id="qr" alt="Pairing QR code">
@@ -55,6 +56,35 @@
         </div>
         <label class="row"><span>Fill the frame<small>Crop instead of black bars</small></span><input type="checkbox" id="fill" class="switch"></label>
         <label class="row"><span>Mirror</span><input type="checkbox" id="mirror" class="switch"></label>
+        <label class="row"><span>Zoom<small id="zoomHint"></small></span><span class="range"><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"><output id="zoomValue"></output></span></label>
+      </section>
+
+      <section>
+        <h2>Effects</h2>
+        <label class="row"><span>Sharpen</span><span class="range"><input type="range" id="sharpen" min="0" max="100" value="0"><output id="sharpenValue"></output></span></label>
+        <label class="row"><span>Blur my background</span><input type="checkbox" id="blur" class="switch"></label>
+        <label class="row" id="blurAmountRow"><span>Blur amount</span><span class="range"><input type="range" id="blurAmount" min="5" max="100" value="50"><output id="blurAmountValue"></output></span></label>
+        <p class="note warn" id="effectsWarning" hidden></p>
+      </section>
+
+      <section>
+        <h2>Color <a href="#" id="resetColor" hidden>Reset</a></h2>
+        <label class="row"><span>Look</span>
+          <select id="look">
+            <option value="none">None</option>
+            <option value="warm">Warm</option>
+            <option value="cool">Cool</option>
+            <option value="vivid">Vivid</option>
+            <option value="soft">Soft</option>
+            <option value="film">Film</option>
+            <option value="mono">Black and white</option>
+          </select>
+        </label>
+        <label class="row"><span>Brightness</span><span class="range"><input type="range" id="brightness" min="-100" max="100" value="0"><output id="brightnessValue"></output></span></label>
+        <label class="row"><span>Contrast</span><span class="range"><input type="range" id="contrast" min="-100" max="100" value="0"><output id="contrastValue"></output></span></label>
+        <label class="row"><span>Saturation</span><span class="range"><input type="range" id="saturation" min="-100" max="100" value="0"><output id="saturationValue"></output></span></label>
+        <label class="row"><span>Warmth</span><span class="range"><input type="range" id="warmth" min="-100" max="100" value="0"><output id="warmthValue"></output></span></label>
+        <label class="row"><span>Tint</span><span class="range"><input type="range" id="tint" min="-100" max="100" value="0"><output id="tintValue"></output></span></label>
       </section>
 
       <section>

@@ -52,7 +52,7 @@ let lastBytes = null;
 let toastTimer = 0;
 let acquiring = Promise.resolve();
 let deviceTurns = null;
-let rotationTimer = 0;
+let stateTimer = 0;
 
 function save() {
   store.set('settings', settings);
@@ -100,9 +100,10 @@ function extraTurns() {
   return (deviceTurns - screenTurns() + 4) % 4;
 }
 
-function sendRotation() {
-  clearTimeout(rotationTimer);
-  rotationTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90 }), 300);
+// Tells the desktop app how to turn the picture and how far this camera can zoom, so it can offer the same slider.
+function sendState() {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange() }), 300);
 }
 
 function onTilt(event) {
@@ -118,15 +119,15 @@ function onTilt(event) {
   const offset = Math.abs(((angle - nearest * 90 + 540) % 360) - 180);
   if (offset > 30 || nearest === deviceTurns) return;
   deviceTurns = nearest;
-  sendRotation();
+  sendState();
 }
 
 async function watchTilt(permission) {
   const granted = await Promise.resolve(permission).catch(() => 'denied');
   if (granted !== 'granted') return;
   addEventListener('deviceorientation', onTilt);
-  screen.orientation?.addEventListener?.('change', sendRotation);
-  addEventListener('orientationchange', sendRotation);
+  screen.orientation?.addEventListener?.('change', sendState);
+  addEventListener('orientationchange', sendState);
 }
 
 function targetBitrate() {
@@ -171,6 +172,18 @@ function showCapabilities() {
   }
   $('torchRow').hidden = !capabilities.torch;
   $('torch').checked = Boolean(current.torch);
+  sendState();
+}
+
+function zoomRange() {
+  const slider = $('zoom');
+  if ($('zoomRow').hidden) return null;
+  return { min: Number(slider.min), max: Number(slider.max), step: Number(slider.step), value: Number(slider.value) };
+}
+
+function setZoom(value) {
+  $('zoom').value = value;
+  videoTrack?.applyConstraints({ advanced: [{ zoom: Number($('zoom').value) }] }).catch(() => {});
 }
 
 async function listCameras() {
@@ -354,10 +367,12 @@ async function onSignal(data) {
     await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
     for (const candidate of pendingCandidates.splice(0)) await pc.addIceCandidate(candidate).catch(() => {});
     applyEncoding();
-    sendRotation();
+    sendState();
   } else if (data.kind === 'candidate') {
     if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
     else pendingCandidates.push(data.candidate);
+  } else if (data.kind === 'control') {
+    if (Number.isFinite(data.zoom) && !$('zoomRow').hidden) setZoom(data.zoom);
   }
 }
 
@@ -485,14 +500,14 @@ function bindControls() {
     settings.rotation = event.target.value;
     save();
     showMode();
-    sendRotation();
+    sendState();
   };
   $('turn').onclick = () => {
     const order = ['auto', '90', '180', '270'];
     settings.rotation = order[(order.indexOf(settings.rotation) + 1) % order.length];
     save();
     showMode();
-    sendRotation();
+    sendState();
   };
   $('bitrate').onchange = (event) => {
     settings.bitrate = Number(event.target.value);
@@ -514,7 +529,10 @@ function bindControls() {
       toast('That codec is not available.');
     }
   };
-  $('zoom').oninput = (event) => videoTrack?.applyConstraints({ advanced: [{ zoom: Number(event.target.value) }] }).catch(() => {});
+  $('zoom').oninput = (event) => {
+    setZoom(event.target.value);
+    sendState();
+  };
   $('torch').onchange = (event) => videoTrack?.applyConstraints({ advanced: [{ torch: event.target.checked }] }).catch(() => {});
   $('voice').onchange = (event) => {
     settings.voice = event.target.checked;

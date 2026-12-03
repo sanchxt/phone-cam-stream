@@ -2,6 +2,8 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 const net = require('node:net');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 const PIPE = '\\\\.\\pipe\\PhoneCamStream.Frames';
 const MAGIC = 0x46534350;
@@ -32,9 +34,15 @@ contextBridge.exposeInMainWorld('api', {
   saveSettings: (patch) => ipcRenderer.send('settings:set', patch),
   camera: () => ipcRenderer.invoke('camera:get'),
   onCamera: (listener) => ipcRenderer.on('camera', (_event, state) => listener(state)),
+  visible: () => ipcRenderer.invoke('visible'),
+  onVisible: (listener) => ipcRenderer.on('visible', (_event, visible) => listener(visible)),
   qr: (text) => ipcRenderer.invoke('qr', text),
   version: () => ipcRenderer.invoke('version'),
   open: (url) => ipcRenderer.send('open', url),
+  blurFiles: async () => ({
+    code: await fs.readFile(path.join(__dirname, '..', 'node_modules', '@mediapipe', 'tasks-vision', 'wasm', 'vision_wasm_internal.wasm')),
+    model: await fs.readFile(path.join(__dirname, 'renderer', 'models', 'selfie_segmenter.tflite')),
+  }),
   frames: {
     wanted: () => idleReaders(1).length > 0,
     onReaders: (listener) => (readerListener = listener),
