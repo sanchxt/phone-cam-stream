@@ -1,0 +1,2 @@
+# Third-party files are shipped byte for byte: driver files are signed, and a changed line ending would break that.
+desktop/vendor/** -text

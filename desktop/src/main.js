@@ -69,6 +69,8 @@ const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, 
 const hostPath = app.isPackaged
   ? path.join(resources, 'vcam', 'phone-cam-host.exe')
   : path.join(__dirname, '..', '..', 'vcam', 'out', 'phone-cam-host.exe');
+// VB-Audio's virtual audio cable, shipped as they publish it, for the microphone features.
+const cableSetup = path.join(resources, app.isPackaged ? 'vbcable' : path.join('vendor', 'vbcable'), 'VBCABLE_Setup_x64.exe');
 const trayIcon = app.isPackaged ? path.join(resources, 'tray.png') : path.join(__dirname, '..', 'build', 'tray.png');
 const settingsFile = path.join(app.getPath('userData'), 'settings.json');
 
@@ -237,6 +239,8 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('visible', isVisible);
     ipcMain.handle('qr', (_event, text) => QRCode.toDataURL(String(text), { margin: 1, width: 440, errorCorrectionLevel: 'M' }));
     ipcMain.handle('version', () => app.getVersion());
+    // Its setup asks for administrator rights itself and shows its own window. An empty answer from openPath means it started.
+    ipcMain.handle('cable:install', async () => fs.existsSync(cableSetup) && (await shell.openPath(cableSetup)) === '');
     ipcMain.on('open', (_event, url) => {
       if (/^https:\/\//.test(String(url))) shell.openExternal(url);
     });

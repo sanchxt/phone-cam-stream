@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   visible: () => ipcRenderer.invoke('visible'),
   onVisible: (listener) => ipcRenderer.on('visible', (_event, visible) => listener(visible)),
   qr: (text) => ipcRenderer.invoke('qr', text),
+  installCable: () => ipcRenderer.invoke('cable:install'),
   version: () => ipcRenderer.invoke('version'),
   open: (url) => ipcRenderer.send('open', url),
   finderFiles: async () => ({

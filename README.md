@@ -42,7 +42,7 @@ The phone remembers the PC. Next time, open the page again (add it to your home 
 
 ## Microphone
 
-Windows has no built-in way for an app to create a microphone, so audio features use a free virtual audio cable such as [VB-CABLE](https://vb-audio.com/Cable/).
+Windows has no built-in way for an app to create a microphone, so audio features use a virtual audio cable. [VB-CABLE](https://vb-cable.com) by VB-Audio comes with the app: tick **Install VB-CABLE** in the installer, or use **Sound → Install VB-CABLE** in the app later. Windows may need a restart before the cable shows up. Removing Phone Cam Stream leaves VB-CABLE installed; it has its own entry in Windows' list of apps.
 
 - **Phone microphone:** tap the mic button on the phone. In the desktop app set **Send it to** → `CABLE Input`, then pick `CABLE Output` as the microphone in your video app.
 - **Sync a PC microphone:** phone video arrives a little later than a microphone plugged into the PC. Turn on **Delay my mic to match the video**, pick your microphone, send it to `CABLE Input`, and use the suggested delay as a starting point. Pick `CABLE Output` as the microphone in your video app.
@@ -61,6 +61,7 @@ phone browser ──WebRTC (direct, over Wi-Fi)──► desktop app ──named
 | `server/` | Node server that serves `web/` and relays pairing messages. |
 | `desktop/` | Electron app: receives the stream, applies zoom and effects, feeds the camera, handles audio. |
 | `vcam/` | C++ Media Foundation virtual camera (`PhoneCamSource.dll`) and the helper that registers it for the session. |
+| `desktop/vendor/vbcable/` | VB-Audio's VB-CABLE package, as published (pack 46). Not our code. |
 | `tools/` | A simulated phone for development. |
 
 ## Run your own pairing server
@@ -109,6 +110,8 @@ To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` 
 ## Credits
 
 The virtual camera follows the approach shown in [VCamSample](https://github.com/smourier/VCamSample) by Simon Mourier (MIT).
+
+The installer includes [VB-CABLE](https://vb-cable.com) by VB-Audio, unmodified, in `desktop/vendor/vbcable`. VB-CABLE is donationware, all participations are welcome. It is not covered by this project's license: see VB-Audio's [licensing page](https://vb-audio.com/Services/licensing.htm), which asks companies and institutions that deploy it to buy licenses. For an unattended install that includes it, run the installer with `/S /cable`.
 
 Background blur uses [MediaPipe](https://github.com/google-ai-edge/mediapipe) Image Segmenter and its selfie segmentation model, both by Google (Apache 2.0). It is pinned to version 0.10.21 on purpose: later releases report usage metrics to Google.
 

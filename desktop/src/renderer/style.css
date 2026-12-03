@@ -588,6 +588,18 @@ button.icon svg {
   color: var(--ink);
 }
 
+.callout p {
+  margin: 0;
+}
+
+.callout button {
+  margin: 10px 0;
+}
+
+.callout p:last-child {
+  margin-top: 8px;
+}
+
 details {
   padding: 8px 0 4px;
 }

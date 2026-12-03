@@ -806,6 +806,9 @@ async function init() {
     $('micDelay').value = Math.round(suggestedDelay / 5) * 5;
     $('micDelay').oninput();
   };
+  $('installCable').onclick = async () => {
+    if (!(await api.installCable())) toast('The VB-CABLE setup could not be started.');
+  };
   $('copy').onclick = async () => {
     await navigator.clipboard.writeText(pairingLink());
     toast('Link copied');
