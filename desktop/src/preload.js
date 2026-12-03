@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('api', {
   qr: (text) => ipcRenderer.invoke('qr', text),
   version: () => ipcRenderer.invoke('version'),
   open: (url) => ipcRenderer.send('open', url),
-  blurFiles: async () => ({
+  finderFiles: async () => ({
     code: await fs.readFile(path.join(__dirname, '..', 'node_modules', '@mediapipe', 'tasks-vision', 'wasm', 'vision_wasm_internal.wasm')),
     model: await fs.readFile(path.join(__dirname, 'renderer', 'models', 'selfie_segmenter.tflite')),
   }),

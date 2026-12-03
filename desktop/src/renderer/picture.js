@@ -1,15 +1,17 @@
-// Picture effects on the GPU: digital zoom, sharpening, color and background blur.
+// Picture effects on the GPU: digital zoom, sharpening, color, background blur and drawn backdrops.
 // A frame goes in, the finished picture is drawn to the preview canvas and, when an app is using the camera,
 // read back as NV12 bytes for the virtual camera.
 //
 // Reading anything back from the GPU costs several milliseconds however small it is, so each frame is read back
-// exactly once. The person finder for background blur shares this WebGL context, which keeps its mask on the GPU.
+// exactly once. The person finder for the background effects shares this WebGL context, which keeps its mask on the GPU.
 
 const VISION = '../../node_modules/@mediapipe/tasks-vision';
 const MASK_SIZE = 512;
 const MASK_INTERVAL = 30;
 const BLUR_LONG_SIDE = 480;
 const PREVIEW_LONG_SIDE = 1920;
+// How long a backdrop's animation takes to come back round with motion at its fastest.
+const LOOP_SECONDS = 20;
 
 // R'G'B' (0..1) to limited-range Y'CbCr, scaled to 0..1.
 const MATRICES = {
@@ -27,6 +29,23 @@ const LOOKS = {
   mono: { saturation: -1, contrast: 0.1 },
 };
 
+// Drawn backdrops that can stand in for the background. Each uses the first `colors` of the three chosen colors,
+// and all but the still ones move and can be resized. Their order here is their number in the shader.
+export const BACKDROPS = {
+  solid: { label: 'Solid', colors: 1, still: true },
+  gradient: { label: 'Gradient', colors: 2 },
+  glow: { label: 'Glow', colors: 2 },
+  halo: { label: 'Halo', colors: 2 },
+  drift: { label: 'Drift', colors: 3 },
+  waves: { label: 'Waves', colors: 3 },
+  contours: { label: 'Contours', colors: 3 },
+  dots: { label: 'Dots', colors: 2 },
+  rings: { label: 'Rings', colors: 2 },
+  grid: { label: 'Grid', colors: 2 },
+};
+const BACKDROP_NAMES = Object.keys(BACKDROPS);
+const INTEGERS = new Set(['uTurns', 'uScene']);
+
 const VERTEX = `#version 300 es
 uniform float uFlip;
 out vec2 uv;
@@ -41,11 +60,145 @@ precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform float uZoom;
+uniform vec2 uPan;
 uniform int uTurns;
-vec2 view(vec2 p) { return (p - 0.5) / uZoom + 0.5; }
+vec2 view(vec2 p) { return (p - 0.5) / uZoom + 0.5 + uPan; }
 // The picture is turned upright for the person finder, so its mask lives in upright coordinates.
 vec2 toSource(vec2 p) { return uTurns == 1 ? vec2(p.y, 1.0 - p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(1.0 - p.y, p.x) : p; }
 vec2 toUpright(vec2 p) { return uTurns == 1 ? vec2(1.0 - p.y, p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(p.y, 1.0 - p.x) : p; }
+`;
+
+// Paints a backdrop. Everything moves on whole turns of uPhase, so the animation loops without a seam, and colors
+// are mixed in Oklab, where a blend of two colors stays clean instead of passing through grey.
+const BACKDROP = `
+uniform int uScene;
+uniform vec3 uColorA;
+uniform vec3 uColorB;
+uniform vec3 uColorC;
+uniform float uPhase;
+uniform float uAspect;
+uniform float uPixel;
+uniform float uScale;
+uniform float uGrain;
+
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+vec3 fromLab(vec3 c) {
+  float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+  float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+  float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+  l = l * l * l;
+  m = m * m * m;
+  s = s * s * s;
+  vec3 rgb = clamp(vec3(
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 0.0, 1.0);
+  return mix(12.92 * rgb, 1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, rgb));
+}
+
+// 1 inside a shape whose edge is at distance 0, and 1 on a line of the given half width. Both have smooth edges.
+float inside(float edge) { return 1.0 - smoothstep(-0.75 * uPixel, 0.75 * uPixel, edge); }
+float line(float away, float halfWidth) { return inside(abs(away) - max(halfWidth, 0.6 * uPixel)); }
+
+float terrain(vec2 p, float t) {
+  vec2 a = 0.5 * vec2(cos(t), sin(t));
+  vec2 b = 0.4 * vec2(cos(t + 2.0), sin(2.0 * t + 0.7));
+  return sin(p.x * 2.3 + a.x + 1.2 * sin(p.y * 1.7 + a.y))
+    + 0.8 * sin(p.y * 2.9 + b.y + 1.4 * sin(p.x * 1.3 + b.x))
+    + 0.6 * sin(length(p - vec2(0.45, -0.2) - 0.3 * a) * 4.0);
+}
+
+// at: the place in the upright picture, 0 to 1 each way.
+vec3 backdrop(vec2 at) {
+  vec2 p = (at - 0.5) * vec2(uAspect, 1.0);
+  float t = uPhase * 6.2831853;
+  vec3 lab = uColorA;
+
+  if (uScene == 1) {
+    lab.x *= 1.0 - 0.08 * smoothstep(0.3, 1.0, length(p));
+  } else if (uScene == 2) {
+    float angle = 1.0 + 0.35 * sin(t);
+    float along = dot(p, vec2(cos(angle), sin(angle))) / (1.2 * uScale) + 0.5;
+    lab = mix(uColorA, uColorB, smoothstep(0.0, 1.0, along));
+  } else if (uScene == 3) {
+    vec2 d = p - vec2(0.1 * uAspect * cos(t), -0.05 + 0.05 * sin(t));
+    float radius = 0.5 * uScale * (1.0 + 0.06 * sin(2.0 * t));
+    lab = mix(uColorA, uColorB, exp(-dot(d, d) / (radius * radius)));
+  } else if (uScene == 4) {
+    // A disc behind the head, with a small moon going round it.
+    vec2 center = vec2(0.0, -0.05);
+    float radius = 0.3 * uScale;
+    float orbit = radius * 1.28;
+    float d = length(p - center);
+    float moon = inside(length(p - center - orbit * vec2(cos(t), sin(t))) - 0.014 * uScale);
+    lab = mix(lab, uColorB, max(max(inside(d - radius), 0.45 * line(d - orbit, 0.0008)), moon));
+  } else if (uScene == 5) {
+    vec2 one = p - vec2(uAspect * (-0.28 + 0.14 * cos(t)), -0.18 + 0.16 * sin(t));
+    vec2 two = p - vec2(uAspect * (0.3 + 0.12 * cos(t + 2.4)), 0.2 + 0.18 * sin(2.0 * t + 0.6));
+    vec2 three = p - vec2(uAspect * (0.05 + 0.2 * sin(t + 4.0)), 0.45 + 0.1 * cos(t));
+    float reach = 0.42 * uScale;
+    reach *= reach;
+    lab = mix(lab, uColorB, 0.9 * exp(-dot(one, one) / reach));
+    lab = mix(lab, uColorC, 0.55 * exp(-dot(two, two) / (0.8 * reach)));
+    lab = mix(lab, uColorB, 0.6 * exp(-dot(three, three) / (1.3 * reach)));
+  } else if (uScene == 6) {
+    // Five layered hills, sliding past each other, stepping from the first color to the last.
+    float x = p.x / uScale;
+    for (int i = 0; i < 5; i++) {
+      float n = float(i);
+      float way = i % 2 == 0 ? 1.0 : -1.0;
+      float edge = -0.2 + n * 0.15
+        + 0.035 * sin(x * (2.4 + n * 0.5) + way * t + n * 1.7)
+        + 0.02 * sin(x * (5.1 + n * 0.9) - way * 2.0 * t + n * 4.1);
+      float share = (n + 1.0) / 5.0;
+      vec3 tone = share < 0.5 ? mix(uColorA, uColorB, share * 2.0) : mix(uColorB, uColorC, share * 2.0 - 1.0);
+      lab = mix(lab, tone, inside(edge - p.y));
+    }
+  } else if (uScene == 7) {
+    // Map contours of a slowly shifting landscape. Every fourth line is heavier and takes the third color.
+    const float nudge = 0.002;
+    vec2 q = p / uScale;
+    float height = terrain(q, t) * 3.0;
+    vec2 slope = (vec2(terrain(q + vec2(nudge, 0.0), t), terrain(q + vec2(0.0, nudge), t)) * 3.0 - height) / nudge;
+    float level = round(height);
+    float away = (height - level) / max(length(slope), 0.5) * uScale;
+    bool heavy = mod(level, 4.0) < 0.5;
+    lab = mix(lab, heavy ? uColorC : uColorB, line(away, heavy ? 0.0013 : 0.0008));
+  } else if (uScene == 8) {
+    // Staggered dots that swell as a slow wave passes through them.
+    float cell = 0.075 * uScale;
+    vec2 g = p / cell;
+    float shift = 0.5 * mod(floor(g.y), 2.0);
+    g.x += shift;
+    vec2 center = floor(g) + 0.5;
+    vec2 where = (center - vec2(shift, 0.0)) * cell;
+    float wave = 0.5 + 0.5 * sin(where.x * 3.5 + where.y * 2.0 - 2.0 * t);
+    lab = mix(lab, uColorB, inside(length(g - center) * cell - cell * (0.07 + 0.26 * wave * wave)));
+  } else if (uScene == 9) {
+    // Ripples spreading from the lower left and fading as they go.
+    float d = length(p - vec2(-0.3 * uAspect, 0.22));
+    float gap = 0.09 * uScale;
+    float ripple = d / gap - 2.0 * uPhase;
+    lab = mix(lab, uColorB, line((ripple - round(ripple)) * gap, 0.001) * exp(-1.4 * d));
+  } else if (uScene == 10) {
+    // Fine squared paper sliding diagonally, lit in the middle.
+    float cell = 0.06 * uScale;
+    vec2 g = p / cell + 4.0 * uPhase;
+    vec2 fine = abs(g - round(g)) * cell;
+    vec2 bold = abs(g / 4.0 - round(g / 4.0)) * cell * 4.0;
+    float lines = max(0.35 * line(min(fine.x, fine.y), 0.0006), 0.9 * line(min(bold.x, bold.y), 0.0008));
+    lab = mix(lab, uColorB, lines * (1.0 - 0.75 * smoothstep(0.15, 0.95, length(p))));
+  }
+
+  lab.x += (hash(gl_FragCoord.xy) - 0.5) * uGrain;
+  // The last term is a dither of under one step, which stops smooth blends from showing bands.
+  return fromLab(lab) + (hash(gl_FragCoord.xy + 17.0) - 0.5) / 255.0;
+}
 `;
 
 const SHADERS = {
@@ -56,10 +209,11 @@ void main() { color = vec4(texture(uSource, view(toSource(uv))).rgb, 1.0); }`,
 
   // Takes the person finder's new mask. It arrives as coarse blocks, so it is softened, then eased from the previous
   // mask: quickly where the person appears, slowly where they vanish, so a frame the finder misses does not flash.
+  // uKeep is how much of the previous mask stays, for a place the person has reached and for one they have left.
   settle: `${HEADER}
 uniform sampler2D uSource;
 uniform sampler2D uPrevious;
-uniform float uKeep;
+uniform vec2 uKeep;
 void main() {
   float found = 0.0;
   for (int y = -1; y <= 1; y++) {
@@ -70,7 +224,15 @@ void main() {
   }
   found /= 16.0;
   float before = texture(uPrevious, uv).r;
-  color = vec4(mix(found, before, uKeep * (found > before ? 0.35 : 0.8)));
+  // Well inside the person, a hole that opens suddenly is the finder slipping, not the person moving, so it is
+  // filled in from before. Near their edge the mask follows at its usual pace.
+  float inner = 1.0;
+  for (int i = 0; i < 8; i++) {
+    float angle = float(i) * 0.7853982;
+    inner = min(inner, texture(uPrevious, uv + 0.025 * vec2(cos(angle), sin(angle))).r);
+  }
+  float leaving = mix(uKeep.y, 0.85, smoothstep(0.6, 0.9, inner));
+  color = vec4(mix(found, before, found > before ? uKeep.x : leaving));
 }`,
 
   // Shrinks the picture for blurring. The person is weighted out so they do not smear into the background.
@@ -100,6 +262,7 @@ void main() {
 }`,
 
   finish: `${HEADER}
+${BACKDROP}
 uniform sampler2D uSource;
 uniform sampler2D uBlurred;
 uniform sampler2D uMask;
@@ -141,6 +304,11 @@ void main() {
   c = mix(vec3(luma), c, uSaturation);
   c += mix(uShadows, uHighlights, smoothstep(0.0, 1.0, luma));
   c = c * (1.0 - uLift) + uLift;
+
+  if (uScene > 0) {
+    float person = smoothstep(0.35, 0.75, texture(uMask, toUpright(uv)).r);
+    if (person < 0.999) c = mix(backdrop(toUpright(uv)), c, person);
+  }
   color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`,
 
@@ -195,7 +363,23 @@ function grade(options) {
   };
 }
 
-export function createPicture(canvas, onBlurLost) {
+// A color like #1a2b3c as Oklab.
+function toLab(hex) {
+  const [r, g, b] = [1, 3, 5].map((at) => {
+    const value = parseInt(hex.slice(at, at + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+export function createPicture(canvas, onFinderLost) {
   let gl = null;
   let ready = false;
   let programs = null;
@@ -210,6 +394,8 @@ export function createPicture(canvas, onBlurLost) {
   let maskReady = false;
   let maskAt = 0;
   let cost = 0;
+  let phase = 0;
+  let phaseAt = 0;
 
   function compile(type, source) {
     const shader = gl.createShader(type);
@@ -320,11 +506,12 @@ export function createPicture(canvas, onBlurLost) {
     }
     gl.uniform1f(uniforms.uFlip, output ? 0 : 1);
     gl.uniform1f(uniforms.uZoom, 1);
+    gl.uniform2f(uniforms.uPan, 0, 0);
     gl.uniform1i(uniforms.uTurns, 0);
     for (const [uniform, value] of Object.entries(values)) {
       const location = uniforms[uniform];
       if (location == null) continue;
-      if (uniform === 'uTurns') gl.uniform1i(location, value);
+      if (INTEGERS.has(uniform)) gl.uniform1i(location, value);
       else if (typeof value === 'number') gl.uniform1f(location, value);
       else if (value.length === 2) gl.uniform2fv(location, value);
       else gl.uniform3fv(location, value);
@@ -344,33 +531,37 @@ export function createPicture(canvas, onBlurLost) {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
 
-  function findPerson(zoom, turns) {
+  // A blurred background hides a mask that trails behind someone moving, so it can ease slowly and never flicker.
+  // A backdrop would show the room in that trail, so there the mask has to keep up.
+  function findPerson(zoom, pan, turns, keep) {
     const now = performance.now();
     if (maskReady && now - maskAt < MASK_INTERVAL) return;
     // The canvas doubles as the finder's input: the picture goes onto it upright, and the preview is drawn over it later.
-    draw('copy', null, { uSource: textures.source }, { uZoom: zoom, uTurns: turns });
+    draw('copy', null, { uSource: textures.source }, { uZoom: zoom, uPan: pan, uTurns: turns });
     try {
       segmenter.segmentForVideo(canvas, now, (result) => {
         const found = result.confidenceMasks?.[0];
         if (!found) return;
-        draw('settle', targets.maskNext, { uSource: found.getAsWebGLTexture(), uPrevious: targets.mask.texture }, { uKeep: maskReady ? 1 : 0 });
+        draw('settle', targets.maskNext, { uSource: found.getAsWebGLTexture(), uPrevious: targets.mask.texture }, { uKeep: maskReady ? keep : [0, 0] });
         [targets.mask, targets.maskNext] = [targets.maskNext, targets.mask];
         maskReady = true;
         maskAt = now;
       });
     } catch (error) {
-      // Carry on without blur rather than lose the whole picture.
+      // Carry on with the background as it is rather than lose the whole picture.
       console.error(error);
       segmenter = null;
       segmenterLoading = null;
-      onBlurLost?.();
+      onFinderLost?.();
     } finally {
       restore();
     }
   }
 
-  // options: zoom (1 or more), turns (0-3, how the picture will be turned afterwards), sharpen and blur (0-1),
-  // look, and brightness, contrast, saturation, warmth and tint (-1 to 1).
+  // options: zoom (1 or more), pan (how far the zoomed view sits from the middle, as a share of the picture's
+  // width and height), turns (0-3, how the picture will be turned afterwards), sharpen and blur (0-1),
+  // look, brightness, contrast, saturation, warmth and tint (-1 to 1), and backdrop: null, or style (a name from
+  // BACKDROPS), colors (three like #1a2b3c), motion (0-1), size (1 is normal) and grain (0-1).
   // Returns the finished size, plus its NV12 bytes when wantBytes is set (the bytes are reused by the next call).
   // Returns null if the GPU is unavailable.
   function render(frame, options, wantBytes, showPreview) {
@@ -381,7 +572,10 @@ export function createPicture(canvas, onBlurLost) {
       resize(frame.displayWidth, frame.displayHeight);
       const { width, height } = size;
       const zoom = Math.max(1, options.zoom);
+      const reach = 0.5 - 0.5 / zoom;
+      const pan = (options.pan || [0, 0]).map((value) => Math.min(reach, Math.max(-reach, value)));
       const blur = options.blur > 0 && segmenter;
+      const backdrop = !blur && segmenter && BACKDROPS[options.backdrop?.style] ? options.backdrop : null;
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, textures.source);
@@ -390,16 +584,25 @@ export function createPicture(canvas, onBlurLost) {
 
       if (blur) {
         gl.generateMipmap(gl.TEXTURE_2D);
-        findPerson(zoom, options.turns);
       }
+      if (blur || backdrop) findPerson(zoom, pan, options.turns, blur ? [0.35, 0.8] : [0.25, 0.6]);
       const blurring = blur && maskReady;
       if (blurring) {
         const sigma = 1.5 + options.blur * 12.5;
         const { blurA, blurB } = targets;
-        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, { uZoom: zoom, uTurns: options.turns });
+        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, { uZoom: zoom, uPan: pan, uTurns: options.turns });
         draw('gauss', blurB, { uSource: blurA.texture }, { uStep: [1 / blurA.width, 0], uSigma: sigma });
         draw('gauss', blurA, { uSource: blurB.texture }, { uStep: [0, 1 / blurA.height], uSigma: sigma });
       }
+
+      const painting = backdrop && maskReady;
+      if (painting) {
+        // Time only moves while frames arrive, and never jumps after a pause.
+        phase = (phase + (Math.min(100, started - phaseAt) / 1000 / LOOP_SECONDS) * backdrop.motion) % 1;
+        phaseAt = started;
+      }
+      const sideways = options.turns % 2 === 1;
+      const colors = painting ? backdrop.colors.map(toLab) : [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
 
       const graded = grade(options);
       draw(
@@ -408,6 +611,7 @@ export function createPicture(canvas, onBlurLost) {
         { uSource: textures.source, uBlurred: targets.blurA.texture, uMask: targets.mask.texture },
         {
           uZoom: zoom,
+          uPan: pan,
           uTurns: options.turns,
           uTexel: [1 / frame.displayWidth, 1 / frame.displayHeight],
           uSharpen: options.sharpen,
@@ -418,6 +622,15 @@ export function createPicture(canvas, onBlurLost) {
           uLift: graded.lift,
           uShadows: graded.shadows,
           uHighlights: graded.highlights,
+          uScene: painting ? BACKDROP_NAMES.indexOf(backdrop.style) + 1 : 0,
+          uColorA: colors[0],
+          uColorB: colors[1],
+          uColorC: colors[2],
+          uPhase: phase,
+          uAspect: sideways ? height / width : width / height,
+          uPixel: 1 / (sideways ? width : height),
+          uScale: painting ? backdrop.size : 1,
+          uGrain: painting ? backdrop.grain * 0.08 : 0,
         }
       );
 
@@ -448,9 +661,9 @@ export function createPicture(canvas, onBlurLost) {
     }
   }
 
-  // Loads the person finder for background blur. Safe to call again; resolves once it is ready.
+  // Loads the person finder for the background effects. Safe to call again; resolves once it is ready.
   // readFiles returns its compiled code and its model as bytes, because a local page cannot fetch its own files.
-  function loadBlur(readFiles) {
+  function loadFinder(readFiles) {
     segmenterLoading ||= (async () => {
       if (!ready) build();
       const [vision, files] = await Promise.all([import(`${VISION}/vision_bundle.mjs`), readFiles()]);
@@ -477,5 +690,5 @@ export function createPicture(canvas, onBlurLost) {
   canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
   canvas.addEventListener('webglcontextrestored', () => (ready = false));
 
-  return { render, loadBlur, cost: () => cost };
+  return { render, loadFinder, cost: () => cost };
 }

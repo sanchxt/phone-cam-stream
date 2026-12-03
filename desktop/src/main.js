@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session, nativeImage, nativeTheme } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,9 +15,15 @@ const DEFAULTS = {
   mirror: false,
   rotate: 0,
   zoom: 1,
+  panX: 0,
+  panY: 0,
   sharpen: 0,
-  blur: false,
+  background: 'none',
   blurAmount: 50,
+  backdropColors: ['#1a1b3a', '#50407a', '#e9a58b'],
+  backdropMotion: 50,
+  backdropSize: 50,
+  backdropGrain: 20,
   look: 'none',
   brightness: 0,
   contrast: 0,
@@ -32,6 +38,14 @@ const DEFAULTS = {
   micDelay: 120,
   closeToTray: true,
   launchAtLogin: false,
+  appearance: 'system',
+  accent: '',
+  pane: 'picture',
+};
+// The window draws its own top strip, so the buttons Windows adds to it take the interface's colors (see style.css).
+const FRAME = {
+  light: { stage: '#f0efec', panel: '#f9f8f6', ink: '#1c1b19' },
+  dark: { stage: '#141312', panel: '#1b1a19', ink: '#ecebe7' },
 };
 
 // Installed outside the system drive: keep settings and cache beside the app instead of in the user profile.
@@ -68,7 +82,11 @@ let camera = { state: 'starting', detail: '' };
 
 function loadSettings() {
   try {
-    settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) };
+    const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    // Background blur used to be a switch of its own.
+    if (saved.blur && !saved.background) saved.background = 'blur';
+    delete saved.blur;
+    settings = { ...DEFAULTS, ...saved };
   } catch {}
 }
 
@@ -119,6 +137,20 @@ function startCamera() {
   });
 }
 
+function frame() {
+  return nativeTheme.shouldUseDarkColors ? FRAME.dark : FRAME.light;
+}
+
+function applyAppearance() {
+  nativeTheme.themeSource = ['light', 'dark'].includes(settings.appearance) ? settings.appearance : 'system';
+}
+
+function paintFrame() {
+  if (!window) return;
+  window.setTitleBarOverlay({ color: frame().panel, symbolColor: frame().ink });
+  window.setBackgroundColor(frame().stage);
+}
+
 function showWindow() {
   if (!window) return createWindow();
   window.show();
@@ -132,7 +164,9 @@ function createWindow() {
     minWidth: 940,
     minHeight: 640,
     show: !process.argv.includes('--hidden'),
-    backgroundColor: '#09090b',
+    backgroundColor: frame().stage,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: frame().panel, symbolColor: frame().ink, height: 40 },
     autoHideMenuBar: true,
     icon: trayIcon,
     webPreferences: {
@@ -180,6 +214,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     loadSettings();
+    applyAppearance();
+    nativeTheme.on('updated', paintFrame);
     app.setAppUserModelId('com.sanchxt.phonecamstream');
 
     const allowed = ['media', 'speaker-selection', 'mediaKeySystem'];
@@ -192,6 +228,7 @@ if (!app.requestSingleInstanceLock()) {
         if (key in DEFAULTS && !(key === 'server' && SERVER_OVERRIDE)) settings[key] = patch[key];
       }
       saveSettingsSoon();
+      if ('appearance' in patch) applyAppearance();
       if ('launchAtLogin' in patch) {
         app.setLoginItemSettings({ openAtLogin: Boolean(settings.launchAtLogin), args: ['--hidden'] });
       }

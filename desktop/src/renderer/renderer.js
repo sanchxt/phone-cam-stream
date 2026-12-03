@@ -1,15 +1,28 @@
-import { createPicture } from './picture.js';
+import { BACKDROPS, createPicture } from './picture.js';
 
 const api = window.api;
 const settings = api.settings();
 const $ = (id) => document.getElementById(id);
-const picture = createPicture($('processed'), () => blurFailed());
+const picture = createPicture($('processed'), () => finderFailed());
 
 const FORMAT_NV12 = 0;
 const FORMAT_I420 = 1;
 const ORIENTATION_EXTENSION = 'urn:3gpp:video-orientation';
 const CABLE_PATTERN = /cable input|voicemeeter/i;
 const COLOR = ['brightness', 'contrast', 'saturation', 'warmth', 'tint'];
+// Starting points for a backdrop's colors, each running from its ground color to its accent.
+const PALETTES = {
+  Ink: ['#0e0f12', '#1c1f25', '#3b414d'],
+  Graphite: ['#1b1b1d', '#303033', '#8b8b90'],
+  Paper: ['#f3f0ea', '#e2dcd0', '#b9b0a0'],
+  Sand: ['#ead9c4', '#d2b48c', '#9c7b54'],
+  Clay: ['#f1ddd0', '#dd9a78', '#a4553a'],
+  Sage: ['#dfe6dc', '#a8bba3', '#5f7a66'],
+  Mist: ['#e3eaef', '#aebfcb', '#5f7889'],
+  Forest: ['#0f1f1a', '#1f4035', '#9fc5a8'],
+  Night: ['#0b1a2b', '#17395a', '#6fa8d6'],
+  Dusk: ['#1a1b3a', '#50407a', '#e9a58b'],
+};
 
 let socket = null;
 let socketRetry = 0;
@@ -35,8 +48,9 @@ let zoomTimer = 0;
 let zoomTouchedAt = 0;
 let effects = false;
 let effectsBroken = false;
-let blurReady = false;
+let finderReady = false;
 let windowVisible = true;
+let shape = 0;
 
 function save(patch) {
   Object.assign(settings, patch);
@@ -82,12 +96,28 @@ function frameFlags() {
   return (settings.mirror ? 1 : 0) | (settings.fill ? 2 : 0) | (turns() << 2);
 }
 
+// How far the cropped view can sit from the middle, as a share of the picture. Nothing until it is zoomed in.
+function panReach() {
+  return phoneZoom ? 0 : 0.5 - 0.5 / settings.zoom;
+}
+
 function pictureOptions() {
   return {
     zoom: phoneZoom ? 1 : settings.zoom,
+    pan: [settings.panX * panReach(), settings.panY * panReach()],
     turns: turns(),
     sharpen: settings.sharpen / 100,
-    blur: settings.blur && blurReady ? settings.blurAmount / 100 : 0,
+    blur: finderReady && settings.background === 'blur' ? settings.blurAmount / 100 : 0,
+    backdrop:
+      finderReady && BACKDROPS[settings.background]
+        ? {
+            style: settings.background,
+            colors: settings.backdropColors,
+            motion: settings.backdropMotion / 100,
+            size: 2 ** ((settings.backdropSize - 50) / 50),
+            grain: settings.backdropGrain / 100,
+          }
+        : null,
     look: settings.look,
     brightness: settings.brightness / 100,
     contrast: settings.contrast / 100,
@@ -101,7 +131,7 @@ function pictureOptions() {
 function showPicture() {
   const options = pictureOptions();
   const graded = options.look !== 'none' || COLOR.some((key) => settings[key] !== 0);
-  effects = !effectsBroken && (options.zoom > 1 || options.sharpen > 0 || options.blur > 0 || graded);
+  effects = !effectsBroken && (options.zoom > 1 || options.sharpen > 0 || options.blur > 0 || options.backdrop || graded);
   $('preview').hidden = effects;
   $('processed').hidden = !effects;
   $('resetColor').hidden = !graded;
@@ -110,6 +140,40 @@ function showPicture() {
     element.style.transform = `translate(-50%, -50%) scaleX(${settings.mirror ? -1 : 1}) rotate(${turns() * 90}deg)`;
   }
   $('rotateValue').textContent = `${settings.rotate * 90}°`;
+  $('processed').classList.toggle('movable', panReach() > 0);
+}
+
+// A digital zoom shows part of the picture, and dragging the preview chooses which part.
+function bindPan() {
+  const canvas = $('processed');
+  let last = null;
+  canvas.onpointerdown = (event) => {
+    if (event.button !== 0 || !panReach()) return;
+    last = event;
+    canvas.classList.add('moving');
+    event.preventDefault();
+  };
+  window.addEventListener('pointermove', (event) => {
+    if (!last || !panReach()) return;
+    // The preview is mirrored and turned on screen, so the drag is taken back to the picture's own directions.
+    const across = (event.clientX - last.clientX) * (settings.mirror ? -1 : 1);
+    const down = event.clientY - last.clientY;
+    const angle = (turns() * Math.PI) / 2;
+    const x = across * Math.cos(angle) + down * Math.sin(angle);
+    const y = down * Math.cos(angle) - across * Math.sin(angle);
+    last = event;
+    // The picture follows the pointer, so the view moves the other way. The preview's width shows 1/zoom of the picture.
+    const share = (pixels, size) => pixels / size / settings.zoom / panReach();
+    const clamp = (value) => Math.min(1, Math.max(-1, value));
+    save({ panX: clamp(settings.panX - share(x, canvas.offsetWidth)), panY: clamp(settings.panY - share(y, canvas.offsetHeight)) });
+  });
+  const stop = () => {
+    last = null;
+    canvas.classList.remove('moving');
+  };
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+  canvas.ondblclick = () => save({ panX: 0, panY: 0 });
 }
 
 function showZoom() {
@@ -119,7 +183,7 @@ function showZoom() {
   // Some cameras count zoom from 100 rather than 1.
   const times = range.min >= 10 ? range.value / range.min : range.value;
   $('zoomValue').textContent = `${times.toFixed(1)}×`;
-  $('zoomHint').textContent = phoneZoom ? 'Phone camera' : 'Digital crop';
+  $('zoomHint').textContent = phoneZoom ? 'Phone camera' : settings.zoom > 1 ? 'Drag picture to move' : 'Digital crop';
 }
 
 function onZoom() {
@@ -151,23 +215,32 @@ function onPhoneZoom(zoom) {
   showPicture();
 }
 
-async function startBlur() {
-  $('blurAmountRow').hidden = !settings.blur;
+async function showBackground() {
+  const backdrop = BACKDROPS[settings.background];
+  $('blurAmountRow').hidden = settings.background !== 'blur';
+  $('backdropRows').hidden = !backdrop;
+  $('backdropMotionRow').hidden = $('backdropSizeRow').hidden = Boolean(backdrop?.still);
+  settings.backdropColors.forEach((color, index) => {
+    $(`color${index}`).value = color;
+    $(`color${index}`).hidden = !backdrop || index >= backdrop.colors;
+  });
+  $('palette').value = Object.keys(PALETTES).find((name) => PALETTES[name].join() === settings.backdropColors.join()) || '';
   showPicture();
-  if (!settings.blur || blurReady) return;
+
+  if (settings.background === 'none' || finderReady) return;
   try {
-    await picture.loadBlur(api.blurFiles);
-    blurReady = true;
+    await picture.loadFinder(api.finderFiles);
+    finderReady = true;
   } catch (error) {
     console.error(error);
-    blurFailed();
+    finderFailed();
   }
   showPicture();
 }
 
-function blurFailed() {
-  blurReady = false;
-  $('effectsWarning').textContent = 'Background blur could not be started on this PC.';
+function finderFailed() {
+  finderReady = false;
+  $('effectsWarning').textContent = 'The background could not be changed on this PC.';
   $('effectsWarning').hidden = false;
   showPicture();
 }
@@ -215,17 +288,14 @@ function buildPlaceholder() {
   const height = 720;
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d');
-  const gradient = context.createRadialGradient(width / 2, 160, 40, width / 2, 300, 760);
-  gradient.addColorStop(0, '#1f1f23');
-  gradient.addColorStop(1, '#09090b');
-  context.fillStyle = gradient;
+  context.fillStyle = '#141312';
   context.fillRect(0, 0, width, height);
   context.textAlign = 'center';
-  context.fillStyle = '#fafafa';
-  context.font = '600 52px "Segoe UI", sans-serif';
-  context.fillText('Phone Cam Stream', width / 2, 340);
-  context.fillStyle = '#a1a1aa';
-  context.font = '30px "Segoe UI", sans-serif';
+  context.fillStyle = '#ecebe7';
+  context.font = '600 48px "Segoe UI Variable Display", "Segoe UI", sans-serif';
+  context.fillText('Phone Cam Stream', width / 2, 346);
+  context.fillStyle = '#a19e98';
+  context.font = '28px "Segoe UI Variable Text", "Segoe UI", sans-serif';
   context.fillText('Waiting for the phone to connect', width / 2, 400);
   const bytes = new Uint8Array(frameBytes(width, height));
   rgbaToNV12(context.getImageData(0, 0, width, height).data, width, height, bytes);
@@ -281,6 +351,10 @@ async function startVideo(track) {
     if (done) break;
     try {
       lastFrameAt = performance.now();
+      if (frame.displayWidth / frame.displayHeight !== shape) {
+        shape = frame.displayWidth / frame.displayHeight;
+        $('viewer').style.setProperty('--ratio', shape);
+      }
       const wanted = api.frames.wanted();
       if (effects && (wanted || windowVisible)) {
         const result = picture.render(frame, pictureOptions(), wanted, windowVisible);
@@ -591,6 +665,21 @@ function bindSlider(id, format, after) {
   };
 }
 
+function showPane(name) {
+  for (const tab of document.querySelectorAll('.tabs button')) tab.setAttribute('aria-selected', tab.dataset.pane === name);
+  for (const pane of document.querySelectorAll('.pane')) pane.hidden = pane.id !== `${name}Pane`;
+}
+
+// The accent keeps the color in the stylesheet until one is picked here.
+function showAccent() {
+  const root = document.documentElement;
+  const picked = /^#[0-9a-f]{6}$/i.test(settings.accent);
+  if (picked) root.style.setProperty('--accent', settings.accent);
+  else root.style.removeProperty('--accent');
+  $('accent').value = getComputedStyle(root).getPropertyValue('--accent').trim();
+  $('resetAccent').hidden = !picked;
+}
+
 function showCamera(state) {
   $('cameraNotice').hidden = state.state !== 'error';
   $('cameraNotice').textContent = state.detail;
@@ -599,6 +688,27 @@ function showCamera(state) {
 
 async function init() {
   if (!settings.room) save({ room: newRoom() });
+
+  const tabs = [...document.querySelectorAll('.tabs button')];
+  showPane(tabs.some((tab) => tab.dataset.pane === settings.pane) ? settings.pane : tabs[0].dataset.pane);
+  for (const tab of tabs) {
+    tab.onclick = () => {
+      save({ pane: tab.dataset.pane });
+      showPane(settings.pane);
+    };
+  }
+  $('appearance').value = ['light', 'dark'].includes(settings.appearance) ? settings.appearance : 'system';
+  $('appearance').onchange = () => save({ appearance: $('appearance').value });
+  showAccent();
+  $('accent').oninput = () => {
+    save({ accent: $('accent').value });
+    showAccent();
+  };
+  $('resetAccent').onclick = (event) => {
+    event.preventDefault();
+    save({ accent: '' });
+    showAccent();
+  };
 
   bindToggle('fill');
   bindToggle('mirror', showPicture);
@@ -609,12 +719,43 @@ async function init() {
   bindDelay('micDelay', () => micRoute);
   settings.rotate = Number(settings.rotate) & 3;
   settings.zoom = Math.min(4, Math.max(1, Number(settings.zoom) || 1));
+  settings.panX = Math.min(1, Math.max(-1, Number(settings.panX) || 0));
+  settings.panY = Math.min(1, Math.max(-1, Number(settings.panY) || 0));
+  bindPan();
 
   const signed = (value) => (value > 0 ? `+${value}` : String(value));
   bindSlider('sharpen', (value) => (value ? String(value) : 'Off'), showPicture);
   bindSlider('blurAmount', String, showPicture);
   for (const id of COLOR) bindSlider(id, signed, showPicture);
-  bindToggle('blur', startBlur);
+
+  const valid = Array.isArray(settings.backdropColors) && settings.backdropColors.length === 3 && settings.backdropColors.every((color) => /^#[0-9a-f]{6}$/i.test(color));
+  if (!valid) settings.backdropColors = [...PALETTES.Dusk];
+  if (settings.background !== 'blur' && !BACKDROPS[settings.background]) settings.background = 'none';
+  const backdrops = document.createElement('optgroup');
+  backdrops.label = 'Backdrops';
+  backdrops.append(...Object.entries(BACKDROPS).map(([name, { label }]) => new Option(label, name)));
+  $('background').append(new Option('Original', 'none'), new Option('Blurred', 'blur'), backdrops);
+  $('background').value = settings.background;
+  $('background').onchange = () => {
+    save({ background: $('background').value });
+    showBackground();
+  };
+  const custom = new Option('Custom', '');
+  custom.hidden = true;
+  $('palette').append(...Object.keys(PALETTES).map((name) => new Option(name, name)), custom);
+  $('palette').onchange = () => {
+    save({ backdropColors: [...PALETTES[$('palette').value]] });
+    showBackground();
+  };
+  settings.backdropColors.forEach((_, index) => {
+    $(`color${index}`).oninput = () => {
+      save({ backdropColors: settings.backdropColors.with(index, $(`color${index}`).value) });
+      showBackground();
+    };
+  });
+  bindSlider('backdropMotion', (value) => (value ? String(value) : 'Still'), showPicture);
+  bindSlider('backdropSize', String, showPicture);
+  bindSlider('backdropGrain', (value) => (value ? String(value) : 'Off'), showPicture);
   $('look').value = settings.look;
   $('look').onchange = () => {
     save({ look: $('look').value });
@@ -634,7 +775,7 @@ async function init() {
   api.onVisible((visible) => (windowVisible = visible));
   windowVisible = await api.visible();
   showZoom();
-  startBlur();
+  showBackground();
   $('rotateLeft').onclick = () => {
     save({ rotate: (settings.rotate + 3) & 3 });
     showPicture();
