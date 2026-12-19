@@ -51,8 +51,11 @@
 
   <div id="live" hidden>
     <header id="hud">
-      <div class="chip"><span id="dot" class="dot"></span><span id="status">Starting</span></div>
+      <div class="chip" id="state"><span id="dot" class="dot"></span><span id="status">Starting</span></div>
       <div class="chip mono" id="stats" hidden></div>
+      <button id="full" aria-label="Full screen" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24"><path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><path class="leave" d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>
+      </button>
     </header>
 
     <nav id="bar">

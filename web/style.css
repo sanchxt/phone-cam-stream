@@ -217,12 +217,39 @@ h1 {
   left: calc(env(safe-area-inset-left) + 12px);
   right: calc(env(safe-area-inset-right) + 12px);
   z-index: 3;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
+  display: grid;
+  grid-template: 'state full' 'stats stats' / 1fr auto;
+  align-items: center;
+  justify-items: start;
   gap: 8px;
   pointer-events: none;
+}
+
+#state {
+  grid-area: state;
+}
+
+#stats {
+  grid-area: stats;
+}
+
+#full {
+  grid-area: full;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  color: var(--on-glass);
+  pointer-events: auto;
+}
+
+#full[aria-pressed='true'] .enter,
+#full[aria-pressed='false'] .leave {
+  display: none;
 }
 
 .chip {
@@ -242,6 +269,11 @@ h1 {
 }
 
 .chip.mono {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 32px;
+  text-overflow: ellipsis;
   color: var(--on-glass-muted);
   font-size: 12px;
   font-weight: 500;
@@ -269,19 +301,22 @@ h1 {
 
 #bar {
   position: fixed;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: calc(env(safe-area-inset-bottom) + 14px);
   z-index: 3;
   display: flex;
   align-items: center;
   gap: 2px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin: 0 auto;
   padding: 6px;
   border-radius: 22px;
   background: var(--glass);
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
   color: var(--on-glass);
-  transform: translateX(-50%);
 }
 
 .tool {
@@ -291,6 +326,7 @@ h1 {
   justify-content: center;
   gap: 3px;
   width: 58px;
+  min-width: 0;
   height: 54px;
   border-radius: 16px;
   font-size: 10.5px;
@@ -298,6 +334,11 @@ h1 {
   letter-spacing: 0.01em;
 }
 
+.tool:disabled {
+  opacity: 0.4;
+}
+
+#full svg,
 .tool svg {
   width: 22px;
   height: 22px;
@@ -309,6 +350,7 @@ h1 {
 }
 
 .tool:active,
+#full:active,
 .mode:active {
   background: rgba(236, 235, 231, 0.12);
 }
@@ -331,6 +373,7 @@ h1 {
 
 .mode {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -543,19 +586,41 @@ input[type='range'] {
 
 /* ---------- landscape ---------- */
 
+@media (orientation: landscape) {
+  #hud {
+    grid-template: 'state stats full' / auto minmax(0, 1fr) auto;
+  }
+
+  #stats {
+    justify-self: end;
+  }
+}
+
 @media (orientation: landscape) and (max-height: 520px) {
+  #hud {
+    right: calc(env(safe-area-inset-right) + 96px);
+  }
+
   #bar {
     left: auto;
     right: calc(env(safe-area-inset-right) + 14px);
-    top: 50%;
-    bottom: auto;
+    top: 0;
+    bottom: 0;
     flex-direction: column;
-    transform: translateY(-50%);
+    height: max-content;
+    max-height: calc(100% - 16px);
+    margin: auto 0;
   }
 
   .tool {
     width: 54px;
     height: 50px;
+  }
+
+  .tool,
+  .mode {
+    flex-shrink: 1;
+    min-height: 0;
   }
 
   .mode {
@@ -597,6 +662,23 @@ input[type='range'] {
 
   h1 {
     font-size: 26px;
+  }
+}
+
+/* A phone held sideways with the browser's own bars showing leaves very little height. */
+@media (orientation: landscape) and (max-height: 300px) {
+  .tool {
+    gap: 1px;
+    line-height: 1.1;
+  }
+
+  .tool svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .mode {
+    line-height: 1.15;
   }
 }
 

@@ -1,5 +1,6 @@
 const RESOLUTIONS = { '720p': [1280, 720], '1080p': [1920, 1080], '1440p': [2560, 1440], '4K': [3840, 2160] };
 const AUTO_MBPS = { '720p': [6, 9], '1080p': [12, 18], '1440p': [20, 30], '4K': [40, 60] };
+const CAMERA_RETRIES = [300, 700, 1500];
 const CODEC_NAMES = { H264: 'H.264', H265: 'HEVC (H.265)', VP8: 'VP8', VP9: 'VP9', AV1: 'AV1' };
 const DEFAULTS = {
   camera: 'environment',
@@ -51,6 +52,7 @@ let wakeLock = null;
 let lastBytes = null;
 let toastTimer = 0;
 let acquiring = Promise.resolve();
+let workingCamera = null;
 let deviceTurns = null;
 let stateTimer = 0;
 
@@ -139,7 +141,7 @@ function targetBitrate() {
 function videoConstraints() {
   const [width, height] = RESOLUTIONS[settings.resolution];
   const constraints = { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: settings.fps } };
-  if (settings.camera === 'environment' || settings.camera === 'user') constraints.facingMode = { ideal: settings.camera };
+  if (settings.camera === 'environment' || settings.camera === 'user') constraints.facingMode = { exact: settings.camera };
   else constraints.deviceId = { exact: settings.camera };
   return constraints;
 }
@@ -205,21 +207,51 @@ function listCodecs() {
   settings.codec = select.value;
 }
 
+// Firefox on Android can need a second or two to let go of one camera before the next one opens, and fails until then.
+async function openCamera() {
+  const video = videoConstraints();
+  const delays = [...CAMERA_RETRIES];
+  for (;;) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video });
+    } catch (error) {
+      if (error.name === 'OverconstrainedError' && video.facingMode?.exact) {
+        video.facingMode = { ideal: settings.camera };
+        continue;
+      }
+      if (!['AbortError', 'NotReadableError'].includes(error.name) || !delays.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays.shift()));
+    }
+  }
+}
+
 function acquireVideo() {
   acquiring = acquiring.catch(() => {}).then(async () => {
     if (videoTrack) {
       outgoing.removeTrack(videoTrack);
       videoTrack.stop();
     }
+    const wanted = settings.camera;
     let stream;
+    let problem = '';
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+      stream = await openCamera();
     } catch (error) {
-      if (settings.camera === 'environment') throw error;
-      settings.camera = 'environment';
-      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+      const fallback = workingCamera || 'environment';
+      if (wanted === fallback) throw error;
+      settings.camera = fallback;
+      stream = await openCamera();
+      problem = error.name === 'NotAllowedError' ? 'Access to that camera was blocked.' : `That camera could not be opened (${error.name}).`;
     }
     videoTrack = stream.getVideoTracks()[0];
+    const facing = videoTrack.getSettings().facingMode;
+    if (['environment', 'user'].includes(settings.camera) && ['environment', 'user'].includes(facing) && facing !== settings.camera) {
+      settings.camera = facing;
+      problem ||= `This browser offers no ${wanted === 'user' ? 'front' : 'back'} camera.`;
+    }
+    workingCamera = settings.camera;
+    save();
+    $('camera').value = settings.camera;
     videoTrack.contentHint = settings.priority === 'maintain-framerate' ? 'motion' : 'detail';
     videoTrack.addEventListener('ended', () => document.visibilityState === 'visible' && recover());
     outgoing.addTrack(videoTrack);
@@ -227,8 +259,13 @@ function acquireVideo() {
     if (videoSender) await videoSender.replaceTrack(videoTrack);
     describeTrack();
     showCapabilities();
+    if (problem) toast(problem);
   });
   return acquiring;
+}
+
+function cameraLost() {
+  toast('The camera stopped responding. Reload the page, or restart the browser.');
 }
 
 async function changeVideoMode() {
@@ -424,7 +461,7 @@ async function recover() {
   await keepAwake();
   await new Promise((resolve) => setTimeout(resolve, 600));
   if (!videoTrack || videoTrack.readyState === 'ended' || videoTrack.muted) {
-    await acquireVideo().catch(() => toast('Could not restart the camera. Reload the page.'));
+    await acquireVideo().catch(cameraLost);
   }
   if (settings.mic && (!audioTrack || audioTrack.readyState === 'ended')) await setMic(true);
   if (socket?.readyState > WebSocket.OPEN && !replaced) connectSocket();
@@ -461,6 +498,30 @@ async function pollStats() {
   $('stats').hidden = false;
 }
 
+// iPhones offer no full screen for web pages, so the button stays hidden there.
+function bindFullScreen() {
+  const root = document.documentElement;
+  const enter = root.requestFullscreen || root.webkitRequestFullscreen;
+  const leave = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!enter || !(document.fullscreenEnabled ?? document.webkitFullscreenEnabled)) return;
+
+  const isFull = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  const show = () => {
+    $('full').setAttribute('aria-pressed', String(isFull()));
+    $('full').setAttribute('aria-label', isFull() ? 'Leave full screen' : 'Full screen');
+  };
+  $('full').hidden = false;
+  $('full').onclick = async () => {
+    try {
+      await (isFull() ? leave.call(document) : enter.call(root, { navigationUI: 'hide' }));
+    } catch {
+      toast('This browser did not allow full screen.');
+    }
+  };
+  for (const name of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(name, show);
+  show();
+}
+
 function bindControls() {
   for (const key of ['bitrate', 'priority']) $(key).value = String(settings[key]);
   $('voice').checked = settings.voice;
@@ -469,14 +530,14 @@ function bindControls() {
   $('camera').onchange = async (event) => {
     settings.camera = event.target.value;
     save();
-    await acquireVideo().catch(() => toast('That camera could not be opened.'));
-    $('camera').value = settings.camera;
+    await acquireVideo().catch(cameraLost);
   };
-  $('flip').onclick = () => {
-    const facing = videoTrack?.getSettings().facingMode;
-    $('camera').value = settings.camera = facing === 'user' ? 'environment' : 'user';
-    save();
-    acquireVideo().catch(() => toast('That camera could not be opened.'));
+  $('flip').onclick = async () => {
+    const facing = videoTrack?.getSettings().facingMode || settings.camera;
+    settings.camera = facing === 'user' ? 'environment' : 'user';
+    $('flip').disabled = true;
+    await acquireVideo().catch(cameraLost);
+    $('flip').disabled = false;
   };
   $('resolution').onclick = async (event) => {
     const value = event.target.dataset.value;
@@ -539,6 +600,7 @@ function bindControls() {
     save();
     if (settings.mic) setMic(true);
   };
+  bindFullScreen();
   $('mic').onclick = () => setMic(!settings.mic);
   $('openSettings').onclick = () => openSheet(true);
   $('closeSettings').onclick = $('scrim').onclick = () => openSheet(false);
