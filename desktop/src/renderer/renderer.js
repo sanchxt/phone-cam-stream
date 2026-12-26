@@ -8,7 +8,7 @@ const picture = createPicture($('processed'), () => finderFailed());
 const FORMAT_NV12 = 0;
 const FORMAT_I420 = 1;
 const ORIENTATION_EXTENSION = 'urn:3gpp:video-orientation';
-const CABLE_PATTERN = /cable input|voicemeeter/i;
+const CABLE_PATTERN = /cable in(put)?\b|voicemeeter/i;
 const COLOR = ['brightness', 'contrast', 'saturation', 'warmth', 'tint'];
 // Starting points for a backdrop's colors, each running from its ground color to its accent.
 const PALETTES = {
@@ -38,6 +38,11 @@ let placeholder = null;
 let phoneTrack = null;
 let phoneRoute = null;
 let micRoute = null;
+let phoneMic = null;
+let phoneHeard = false;
+let phoneMicSince = 0;
+let speakers = [];
+let microphones = [];
 let lastStats = null;
 let suggestedDelay = 0;
 let toastTimer = 0;
@@ -388,8 +393,90 @@ function openRoute(stream, sinkId, delayMs) {
   const context = new AudioContext({ latencyHint: 'interactive', sinkId: sinkId === 'default' ? '' : sinkId });
   const delay = context.createDelay(1);
   delay.delayTime.value = delayMs / 1000;
-  context.createMediaStreamSource(stream).connect(delay).connect(context.destination);
-  return { context, delay };
+  const source = context.createMediaStreamSource(stream);
+  source.connect(delay).connect(context.destination);
+  const analyser = context.createAnalyser();
+  source.connect(analyser);
+  return { context, delay, analyser, sinkId };
+}
+
+// The device a "Send sound to" menu stands for. Its Automatic entry is the virtual cable, once there is one.
+function chosenOutput(id) {
+  if ($(id).value) return $(id).value;
+  const cable = speakers.find((device) => /cable input/i.test(device.label)) || speakers.find((device) => CABLE_PATTERN.test(device.label));
+  return cable?.deviceId || '';
+}
+
+// What other apps call the far end of a virtual cable. Empty for real speakers, which no app can listen to.
+function appMicName(output) {
+  const label = speakers.find((device) => device.deviceId === output)?.label || '';
+  if (!CABLE_PATTERN.test(label)) return '';
+  const [pattern, usual] = /voicemeeter/i.test(label) ? [/voicemeeter out/i, 'Voicemeeter Output'] : [/cable output/i, 'CABLE Output'];
+  return microphones.find((device) => pattern.test(device.label))?.label || usual;
+}
+
+const shortName = (name) => name.replace(/ \(.*\)$/, '');
+
+// Phone pages from before this was added don't say whether their mic is on, so there hearing something has to do.
+function phoneMicLive() {
+  return phoneMic ? phoneMic.on : phoneHeard;
+}
+
+function onPhoneMic(mic) {
+  if (!mic || typeof mic !== 'object') return;
+  const on = Boolean(mic.on);
+  if (on && !phoneMic?.on) {
+    phoneHeard = false;
+    phoneMicSince = Date.now();
+  }
+  phoneMic = { on, name: String(mic.name || '').slice(0, 80) };
+  showPhoneGuide();
+}
+
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text;
+}
+
+// Walks through the phone mic one step at a time, ticking off what the app can see is done.
+function showPhoneGuide() {
+  const output = chosenOutput('phoneAudioOut');
+  const name = appMicName(output);
+  const connected = pc?.connectionState === 'connected';
+  const live = connected && phoneMicLive();
+  $('phoneGuide').hidden = !settings.phoneMicOn || !output;
+
+  const now = !connected ? 'stepPhone' : !live ? 'stepMic' : 'stepPick';
+  $('stepPhone').className = connected ? 'done' : 'now';
+  $('stepMic').className = live ? 'done' : now === 'stepMic' ? 'now' : '';
+  $('stepPick').className = now === 'stepPick' ? 'now' : '';
+
+  setText('stepPhoneText', connected ? 'Phone connected' : 'Connect your phone');
+  setText('stepMicText', live ? 'Phone mic is on' : 'Tap Mic on your phone');
+  $('meter').hidden = !live;
+  let note = '';
+  if (live && phoneHeard) note = phoneMic?.name && !/^default$/i.test(phoneMic.name) ? `Using ${phoneMic.name}` : 'Speak and the bar moves.';
+  else if (live) note = Date.now() - phoneMicSince > 5000 ? 'No sound yet. If you use a wireless mic, check that it is switched on.' : 'Say something to test it.';
+  setText('stepMicNote', note);
+
+  setText('stepPickText', name ? 'In your video app, choose this microphone:' : 'Playing through your speakers or headphones. For other apps to hear it, set “Send sound to” to Automatic under More options.');
+  setText('micName', name);
+  $('micName').hidden = $('stepPickNote').hidden = !name;
+
+  $('usageMic').hidden = !(settings.phoneMicOn && live && name);
+  setText('usageMicName', shortName(name));
+}
+
+function showLevel() {
+  if (!phoneRoute || !windowVisible) return;
+  const samples = new Float32Array(phoneRoute.analyser.fftSize);
+  phoneRoute.analyser.getFloatTimeDomainData(samples);
+  const peak = samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
+  if (peak > 0.003 && !phoneHeard) {
+    phoneHeard = true;
+    showPhoneGuide();
+  }
+  const level = peak ? Math.min(1, Math.max(0, 1 + (20 * Math.log10(peak)) / 60)) : 0;
+  $('meterLevel').style.transform = `scaleX(${level.toFixed(3)})`;
 }
 
 function setRouteDelay(route, delayMs) {
@@ -399,11 +486,13 @@ function setRouteDelay(route, delayMs) {
 function buildPhoneAudio() {
   closeRoute(phoneRoute);
   phoneRoute = null;
-  if (!phoneTrack || settings.phoneAudioOut === 'off') return;
+  showPhoneGuide();
+  const output = chosenOutput('phoneAudioOut');
+  if (!phoneTrack || !settings.phoneMicOn || !output) return;
   try {
     const stream = new MediaStream([phoneTrack]);
     $('phoneAudioTap').srcObject = stream;
-    phoneRoute = openRoute(stream, settings.phoneAudioOut, settings.phoneAudioDelay);
+    phoneRoute = openRoute(stream, output, settings.phoneAudioDelay);
   } catch {
     toast('That audio output could not be opened.');
   }
@@ -413,17 +502,20 @@ async function buildMicDelay() {
   closeRoute(micRoute);
   micRoute = null;
   $('micDelayBody').hidden = !settings.micDelayOn;
-  $('micWarning').hidden = true;
+  $('micWarning').hidden = $('micPick').hidden = true;
   if (!settings.micDelayOn) return;
 
-  const output = $('micOut').selectedOptions[0];
-  if (!settings.micOut || !output || output.value !== settings.micOut) {
-    $('micWarning').textContent = 'Choose where to send the delayed microphone. It should be a virtual audio cable.';
+  const output = chosenOutput('micOut');
+  if (!output) {
+    $('micWarning').textContent = 'Install VB-CABLE first, at the top of this tab.';
     $('micWarning').hidden = false;
     return;
   }
-  if (!CABLE_PATTERN.test(output.textContent)) {
-    $('micWarning').textContent = 'That looks like speakers or headphones, so you would hear yourself. Pick a virtual audio cable instead.';
+  const name = appMicName(output);
+  $('micPickName').textContent = shortName(name);
+  $('micPick').hidden = !name;
+  if (!name) {
+    $('micWarning').textContent = 'That looks like speakers or headphones, so you would hear yourself. Choose Automatic instead.';
     $('micWarning').hidden = false;
   }
 
@@ -436,7 +528,7 @@ async function buildMicDelay() {
         autoGainControl: false,
       },
     });
-    micRoute = { ...openRoute(capture, settings.micOut, settings.micDelay), capture };
+    micRoute = { ...openRoute(capture, output, settings.micDelay), capture };
   } catch {
     $('micWarning').textContent = 'The microphone could not be opened.';
     $('micWarning').hidden = false;
@@ -452,12 +544,13 @@ async function listAudioDevices() {
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
     (device) => device.label && device.deviceId !== 'default' && device.deviceId !== 'communications'
   );
-  const outputs = devices.filter((device) => device.kind === 'audiooutput');
-  const inputs = devices.filter((device) => device.kind === 'audioinput');
-  fillSelect($('phoneAudioOut'), [['off', 'Off'], ['default', 'Default speakers']], outputs, settings.phoneAudioOut);
-  fillSelect($('micIn'), [['default', 'Default microphone']], inputs, settings.micIn);
-  fillSelect($('micOut'), [['', 'Choose an output']], outputs, settings.micOut);
-  $('cableNote').hidden = outputs.some((device) => CABLE_PATTERN.test(device.label));
+  speakers = devices.filter((device) => device.kind === 'audiooutput');
+  microphones = devices.filter((device) => device.kind === 'audioinput');
+  fillSelect($('phoneAudioOut'), [['', 'Automatic'], ['default', 'Default speakers']], speakers, settings.phoneAudioOut);
+  fillSelect($('micIn'), [['default', 'Default microphone']], microphones, settings.micIn);
+  fillSelect($('micOut'), [['', 'Automatic']], speakers, settings.micOut);
+  $('cableNote').hidden = speakers.some((device) => CABLE_PATTERN.test(device.label));
+  showPhoneGuide();
 }
 
 // ---------- connection ----------
@@ -476,6 +569,8 @@ function closePeer() {
   session = null;
   pendingCandidates = [];
   phoneTrack = null;
+  phoneMic = null;
+  phoneHeard = false;
   lastStats = null;
   lastFrameAt = 0;
   phoneTurns = 0;
@@ -507,6 +602,7 @@ function createPeer(id) {
   };
   pc.onconnectionstatechange = () => {
     if (pc !== active) return;
+    showPhoneGuide();
     if (pc.connectionState === 'connected') setStatus('Live', 'live');
     else if (pc.connectionState === 'connecting') setStatus('Phone connecting', '');
     else if (pc.connectionState === 'failed') {
@@ -542,6 +638,7 @@ async function onSignal(data) {
   } else if (data.kind === 'state' && data.session === session) {
     phoneTurns = (Math.round(Number(data.rotation) / 90) || 0) & 3;
     onPhoneZoom(data.zoom);
+    onPhoneMic(data.mic);
   }
 }
 
@@ -585,6 +682,7 @@ async function connect() {
 
 async function pollStats() {
   const live = showOverlay();
+  showPhoneGuide();
   if (!pc || pc.connectionState !== 'connected') return;
 
   const report = await pc.getStats();
@@ -714,6 +812,7 @@ async function init() {
   bindToggle('mirror', showPicture);
   bindToggle('closeToTray');
   bindToggle('launchAtLogin');
+  bindToggle('phoneMicOn', buildPhoneAudio);
   bindToggle('micDelayOn', buildMicDelay);
   bindDelay('phoneAudioDelay', () => phoneRoute);
   bindDelay('micDelay', () => micRoute);
@@ -809,6 +908,10 @@ async function init() {
   $('installCable').onclick = async () => {
     if (!(await api.installCable())) toast('The VB-CABLE setup could not be started.');
   };
+  $('soundSettings').onclick = (event) => {
+    event.preventDefault();
+    api.openSoundSettings();
+  };
   $('copy').onclick = async () => {
     await navigator.clipboard.writeText(pairingLink());
     toast('Link copied');
@@ -845,6 +948,7 @@ async function init() {
   await listAudioDevices();
   navigator.mediaDevices.addEventListener('devicechange', async () => {
     await listAudioDevices();
+    if ((phoneRoute?.sinkId || '') !== chosenOutput('phoneAudioOut')) buildPhoneAudio();
     buildMicDelay();
   });
   buildMicDelay();
@@ -853,6 +957,7 @@ async function init() {
   connect();
   setInterval(() => pollStats().catch(() => {}), 1000);
   setInterval(sendPlaceholder, 500);
+  setInterval(showLevel, 100);
 }
 
 init();

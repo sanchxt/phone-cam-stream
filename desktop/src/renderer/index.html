@@ -34,7 +34,7 @@
 
       <div class="notice" id="cameraNotice" hidden></div>
       <footer class="hint" id="usage">
-        <span>Choose <b>Phone Cam Stream</b> as the camera in Zoom, Discord, OBS or your browser.</span>
+        <span>In Zoom, Discord, OBS or your browser, choose <b>Phone Cam Stream</b> as the camera<span id="usageMic" hidden> and <b id="usageMicName"></b> as the microphone</span>.</span>
         <span id="readers" class="in-use" hidden>In use by an app</span>
       </footer>
     </section>
@@ -110,25 +110,44 @@
         </div>
 
         <div class="pane" id="soundPane" hidden>
-          <h2>Phone microphone</h2>
-          <label class="row"><span>Play through</span><select id="phoneAudioOut"></select></label>
-          <label class="row"><span>Extra delay</span><span class="range"><input type="range" id="phoneAudioDelay" min="0" max="500" step="5"><output id="phoneAudioDelayValue"></output></span></label>
-
-          <h2>PC microphone</h2>
-          <label class="row"><span>Delay my mic to match the video</span><input type="checkbox" id="micDelayOn" class="switch"></label>
-          <div id="micDelayBody">
-            <label class="row"><span>Microphone</span><select id="micIn"></select></label>
-            <label class="row"><span>Send to</span><select id="micOut"></select></label>
-            <label class="row"><span>Delay</span><span class="range"><input type="range" id="micDelay" min="0" max="800" step="5"><output id="micDelayValue"></output></span></label>
-            <p class="note"><span id="suggestion">Connect your phone to get a suggested delay.</span> <a href="#" id="useSuggestion" hidden>Use it</a></p>
-            <p class="note warn" id="micWarning" hidden></p>
+          <div class="callout" id="cableNote" hidden>
+            <p><b>One-time setup</b></p>
+            <p>Before other apps can hear a mic from here, Windows needs a small add-on called VB-CABLE.</p>
+            <button id="installCable" class="primary small">Install VB-CABLE</button>
+            <p>Click <b>Install Driver</b> in the window that opens. If this note is still here afterwards, restart your PC.</p>
+            <p>VB-CABLE is donationware from <a href="#" data-open="https://vb-cable.com">vb-cable.com</a>: all participations are welcome.</p>
           </div>
 
-          <div class="callout" id="cableNote" hidden>
-            <p>To use either microphone option in other apps, Windows needs a virtual audio cable. <b>VB-CABLE</b> by VB-Audio comes with this app.</p>
-            <button id="installCable" class="primary small">Install VB-CABLE</button>
-            <p>Its setup opens in its own window: choose <b>Install Driver</b> there, and restart Windows if the cable does not appear. Then choose <b>CABLE Input</b> above and pick <b>CABLE Output</b> as the microphone in your app.</p>
-            <p>VB-CABLE is donationware from <a href="#" data-open="https://vb-cable.com">vb-cable.com</a>: all participations are welcome.</p>
+          <h2>Phone mic</h2>
+          <label class="row"><span>Use my phone's mic on this PC</span><input type="checkbox" id="phoneMicOn" class="switch"></label>
+          <ol class="guide" id="phoneGuide" hidden>
+            <li id="stepPhone"><p id="stepPhoneText"></p></li>
+            <li id="stepMic">
+              <p id="stepMicText"></p>
+              <div class="meter" id="meter" hidden><i id="meterLevel"></i></div>
+              <small id="stepMicNote"></small>
+            </li>
+            <li id="stepPick">
+              <p id="stepPickText"></p>
+              <div class="pick" id="micName"></div>
+              <small id="stepPickNote">This is your phone's mic; Windows just gives it this name. For every app at once, choose it under Input in <a href="#" id="soundSettings">Windows sound settings</a>.</small>
+            </li>
+          </ol>
+          <details>
+            <summary>More options</summary>
+            <label class="row"><span>Send sound to</span><select id="phoneAudioOut"></select></label>
+            <label class="row"><span>Extra delay<small>If your voice is ahead of the video</small></span><span class="range"><input type="range" id="phoneAudioDelay" min="0" max="500" step="5"><output id="phoneAudioDelayValue"></output></span></label>
+          </details>
+
+          <h2>Mic plugged into this PC</h2>
+          <label class="row"><span>Delay it to match the video<small>Leave off if you use your phone's mic</small></span><input type="checkbox" id="micDelayOn" class="switch"></label>
+          <div id="micDelayBody">
+            <label class="row"><span>Microphone</span><select id="micIn"></select></label>
+            <label class="row"><span>Send sound to</span><select id="micOut"></select></label>
+            <label class="row"><span>Delay</span><span class="range"><input type="range" id="micDelay" min="0" max="800" step="5"><output id="micDelayValue"></output></span></label>
+            <p class="note"><span id="suggestion">Connect your phone to get a suggested delay.</span> <a href="#" id="useSuggestion" hidden>Use it</a></p>
+            <p class="note" id="micPick" hidden>In your video app, choose <b id="micPickName"></b> as the microphone.</p>
+            <p class="note warn" id="micWarning" hidden></p>
           </div>
         </div>
 

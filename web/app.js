@@ -102,10 +102,11 @@ function extraTurns() {
   return (deviceTurns - screenTurns() + 4) % 4;
 }
 
-// Tells the desktop app how to turn the picture and how far this camera can zoom, so it can offer the same slider.
+// Tells the desktop app how to turn the picture, how far this camera can zoom, so it can offer the same slider, and which mic is on.
 function sendState() {
   clearTimeout(stateTimer);
-  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange() }), 300);
+  const mic = { on: audioTrack?.readyState === 'live', name: audioTrack?.label || '' };
+  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange(), mic }), 300);
 }
 
 function onTilt(event) {
@@ -282,10 +283,15 @@ async function changeVideoMode() {
   }
 }
 
+function showMic() {
+  $('mic').setAttribute('aria-pressed', String(settings.mic));
+  $('micLabel').textContent = settings.mic ? 'Mic on' : 'Mic off';
+}
+
 async function setMic(enabled) {
   settings.mic = enabled;
   save();
-  $('mic').setAttribute('aria-pressed', String(enabled));
+  showMic();
   if (audioTrack) {
     outgoing.removeTrack(audioTrack);
     audioTrack.stop();
@@ -299,11 +305,12 @@ async function setMic(enabled) {
     } catch {
       settings.mic = false;
       save();
-      $('mic').setAttribute('aria-pressed', 'false');
+      showMic();
       toast('Microphone access was blocked.');
     }
   }
   if (audioSender) await audioSender.replaceTrack(audioTrack);
+  sendState();
 }
 
 async function applyEncoding() {
@@ -601,7 +608,10 @@ function bindControls() {
     if (settings.mic) setMic(true);
   };
   bindFullScreen();
-  $('mic').onclick = () => setMic(!settings.mic);
+  $('mic').onclick = async () => {
+    await setMic(!settings.mic);
+    if (settings.mic) toast('Mic is on. The Sound tab on your PC shows what to choose.');
+  };
   $('openSettings').onclick = () => openSheet(true);
   $('closeSettings').onclick = $('scrim').onclick = () => openSheet(false);
   $('dimButton').onclick = () => ($('dim').hidden = false);

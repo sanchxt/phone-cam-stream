@@ -43,10 +43,17 @@ The phone remembers the PC. Next time, open the page again (add it to your home 
 
 ## Microphone
 
-Windows has no built-in way for an app to create a microphone, so audio features use a virtual audio cable. [VB-CABLE](https://vb-cable.com) by VB-Audio comes with the app: tick **Install VB-CABLE** in the installer, or use **Sound → Install VB-CABLE** in the app later. Windows may need a restart before the cable shows up. Removing Phone Cam Stream leaves VB-CABLE installed; it has its own entry in Windows' list of apps.
+To use your phone's mic (or a wireless mic connected to it) on the PC:
 
-- **Phone microphone:** tap the mic button on the phone. In the desktop app set **Send it to** → `CABLE Input`, then pick `CABLE Output` as the microphone in your video app.
-- **Sync a PC microphone:** phone video arrives a little later than a microphone plugged into the PC. Turn on **Delay my mic to match the video**, pick your microphone, send it to `CABLE Input`, and use the suggested delay as a starting point. Pick `CABLE Output` as the microphone in your video app.
+1. In the desktop app, open **Sound**. If it asks you to install VB-CABLE, do that once.
+2. Tap **Mic** on the phone.
+3. In your video app, choose **CABLE Output** as the microphone. That is the name Windows gives your phone's mic.
+
+The Sound tab walks through the same steps, shows a level bar while it hears you, and names the mic the phone is using when the phone's browser reports it. **More options** there can send the sound somewhere else or delay it.
+
+**Using a mic plugged into the PC instead?** Phone video arrives a little later than that mic. Turn on **Delay it to match the video**, pick your microphone, and use the suggested delay as a starting point. Then choose **CABLE Output** as the microphone in your video app.
+
+**Why VB-CABLE?** Windows has no built-in way for an app to create a microphone, so the sound goes through a virtual audio cable: the app plays into one end, and other apps listen to the other end. [VB-CABLE](https://vb-cable.com) by VB-Audio comes with the app, either from the installer or from the **Sound** tab later. Windows may need a restart before the cable shows up. Removing Phone Cam Stream leaves VB-CABLE installed; it has its own entry in Windows' list of apps.
 
 ## How it works
 

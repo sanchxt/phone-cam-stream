@@ -600,6 +600,106 @@ button.icon svg {
   margin-top: 8px;
 }
 
+.callout + h2 {
+  margin-top: 18px;
+}
+
+.callout[hidden] + h2 {
+  margin-top: 6px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* A short to-do list: finished steps get a tick, the one to do now is in ink, the rest wait in grey. */
+.guide {
+  margin: 4px 0 6px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.guide li {
+  position: relative;
+  min-height: 20px;
+  padding: 6px 0 6px 30px;
+  color: var(--muted);
+  counter-increment: step;
+}
+
+.guide li::before {
+  content: counter(step);
+  position: absolute;
+  top: 6px;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--field);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+.guide li.now {
+  color: var(--ink);
+}
+
+.guide li.now > p {
+  font-weight: 600;
+}
+
+.guide li.now::before {
+  background: var(--ink);
+  color: var(--panel);
+}
+
+.guide li.done::before {
+  content: '✓';
+}
+
+.guide p {
+  margin: 0;
+}
+
+.guide small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.guide small:empty {
+  display: none;
+}
+
+.meter {
+  height: 4px;
+  margin: 7px 0 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--off);
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.1s linear;
+}
+
+.pick {
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--ink);
+  font-weight: 600;
+  user-select: text;
+}
+
 details {
   padding: 8px 0 4px;
 }

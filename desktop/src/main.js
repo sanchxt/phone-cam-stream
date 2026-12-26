@@ -30,7 +30,8 @@ const DEFAULTS = {
   saturation: 0,
   warmth: 0,
   tint: 0,
-  phoneAudioOut: 'off',
+  phoneMicOn: true,
+  phoneAudioOut: '',
   phoneAudioDelay: 0,
   micDelayOn: false,
   micIn: 'default',
@@ -88,6 +89,8 @@ function loadSettings() {
     // Background blur used to be a switch of its own.
     if (saved.blur && !saved.background) saved.background = 'blur';
     delete saved.blur;
+    // The phone's mic used to be switched off by choosing no output. Now it has its own switch, and no choice means the virtual cable.
+    if (saved.phoneAudioOut === 'off') saved.phoneAudioOut = '';
     settings = { ...DEFAULTS, ...saved };
   } catch {}
 }
@@ -241,6 +244,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('version', () => app.getVersion());
     // Its setup asks for administrator rights itself and shows its own window. An empty answer from openPath means it started.
     ipcMain.handle('cable:install', async () => fs.existsSync(cableSetup) && (await shell.openPath(cableSetup)) === '');
+    ipcMain.on('sound:settings', () => shell.openExternal('ms-settings:sound'));
     ipcMain.on('open', (_event, url) => {
       if (/^https:\/\//.test(String(url))) shell.openExternal(url);
     });
