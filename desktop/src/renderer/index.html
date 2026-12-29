@@ -32,7 +32,15 @@
         </div>
       </div>
 
+      <div class="actions">
+        <button id="cover" class="small" aria-pressed="false">Cover camera</button>
+        <button id="showThis" class="small" aria-pressed="false" disabled>Show something</button>
+        <span id="actionNote"></span>
+      </div>
       <div class="notice" id="cameraNotice" hidden></div>
+      <div class="notice" id="updateNotice" hidden>
+        <span id="updateText"></span> <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream/releases/latest">Download</a> · <a href="#" id="skipUpdate">Not this one</a>
+      </div>
       <footer class="hint" id="usage">
         <span>In Zoom, Discord, OBS or your browser, choose <b>Phone Cam Stream</b> as the camera<span id="usageMic" hidden> and <b id="usageMicName"></b> as the microphone</span>.</span>
         <span id="readers" class="in-use" hidden>In use by an app</span>
@@ -46,12 +54,16 @@
         <button role="tab" data-pane="background">Background</button>
         <button role="tab" data-pane="color">Color</button>
         <button role="tab" data-pane="sound">Sound</button>
+        <button role="tab" data-pane="call">Call</button>
         <button role="tab" data-pane="app">App</button>
       </nav>
       <p class="note warn" id="effectsWarning" hidden></p>
 
       <div class="panes">
         <div class="pane" id="picturePane">
+          <label class="row"><span>Camera</span><select id="source"></select></label>
+          <p class="note warn" id="sourceNote" hidden></p>
+          <label class="row"><span>Follow me<small>Zooms and moves to keep you in the picture</small></span><input type="checkbox" id="autoFrame" class="switch"></label>
           <div class="row">
             <span>Rotate</span>
             <div class="stepper">
@@ -68,6 +80,14 @@
           <label class="row"><span>Mirror</span><input type="checkbox" id="mirror" class="switch"></label>
           <label class="row"><span>Zoom<small id="zoomHint"></small></span><span class="range"><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"><output id="zoomValue"></output></span></label>
           <label class="row"><span>Sharpen</span><span class="range"><input type="range" id="sharpen" min="0" max="100" value="0"><output id="sharpenValue"></output></span></label>
+
+          <h2>Presets</h2>
+          <p class="note" id="presetNote">Save how everything looks now, then bring it back in one click.</p>
+          <div class="presets" id="presets"></div>
+          <form class="row" id="presetForm">
+            <input type="text" id="presetName" placeholder="Name, like Meetings" maxlength="30" spellcheck="false">
+            <button class="small">Save</button>
+          </form>
         </div>
 
         <div class="pane" id="backgroundPane" hidden>
@@ -151,6 +171,38 @@
           </div>
         </div>
 
+        <div class="pane" id="callPane" hidden>
+          <h2>See the call on your phone</h2>
+          <p class="note">Shows your call window next to the phone's front camera, so looking at people is looking at the camera.</p>
+
+          <div id="callOn" hidden>
+            <div class="pick" id="callName"></div>
+            <p class="note" id="callNote"></p>
+            <div class="buttons">
+              <button id="callChange" class="small">Choose another</button>
+              <button id="callStop" class="small">Stop</button>
+            </div>
+          </div>
+          <div id="callOff">
+            <button id="callChoose" class="primary small">Choose a window</button>
+          </div>
+          <div class="windows" id="windows" hidden></div>
+          <p class="note" id="windowsNote" hidden>No open windows found. Open your call first; it can't be minimized.</p>
+
+          <h2>For the best eye contact</h2>
+          <ul class="tips">
+            <li>Tap <b>Flip</b> on the phone to use its front camera.</li>
+            <li>Stand the phone upright at eye level, so the lens is right above the call. Then turn on <b>Fill the frame</b> under Picture.</li>
+            <li>Keep the call window open. It can sit behind other windows, but it freezes when minimized.</li>
+          </ul>
+
+          <h2>Show something</h2>
+          <p class="note">Tap <b>Show</b> on the phone, or the button under the picture, and the phone's back camera takes over: point it at a page, a product or your desk. Blur, backdrops and colors step aside until you tap it again.</p>
+          <label class="row"><span>Straighten<small>For a desk seen at an angle</small></span><span class="range"><input type="range" id="straighten" min="0" max="100" value="0"><output id="straightenValue"></output></span></label>
+          <div class="row"><span>Turn it</span><button id="deskRotate" class="small">0°</button></div>
+          <label class="row"><span>Keep me in the corner<small>When a webcam is your main camera</small></span><input type="checkbox" id="showCorner" class="switch"></label>
+        </div>
+
         <div class="pane" id="appPane" hidden>
           <label class="row"><span>Appearance</span>
             <select id="appearance">
@@ -165,6 +217,9 @@
           </div>
           <label class="row"><span>Keep running in the tray</span><input type="checkbox" id="closeToTray" class="switch"></label>
           <label class="row"><span>Start with Windows</span><input type="checkbox" id="launchAtLogin" class="switch"></label>
+          <label class="row"><span>Shortcuts<small>Ctrl + Alt + Shift with C to cover the camera, S to show something, 1 to 9 for presets</small></span><input type="checkbox" id="hotkeys" class="switch"></label>
+          <p class="note warn" id="hotkeyNote" hidden></p>
+          <label class="row"><span>Look for updates<small>Asks GitHub once a day</small></span><input type="checkbox" id="checkUpdates" class="switch"></label>
           <div class="row">
             <span>Pairing</span>
             <button id="showPairing" class="small">Show QR code</button>
@@ -175,7 +230,7 @@
             <button id="saveServer" class="small">Save and reconnect</button>
           </details>
 
-          <p class="foot"><span id="version"></span> · <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream">GitHub</a></p>
+          <p class="foot"><span id="version"></span> · <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream#readme">Help</a> · <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream/issues/new">Send feedback</a></p>
         </div>
       </div>
     </aside>

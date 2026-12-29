@@ -1,9 +1,11 @@
-// Picture effects on the GPU: digital zoom, sharpening, color, background blur and drawn backdrops.
+// Picture effects on the GPU: cropping, digital zoom, auto framing, sharpening, color, background blur, drawn backdrops,
+// straightening a desk seen at an angle, and a second picture in the corner.
 // A frame goes in, the finished picture is drawn to the preview canvas and, when an app is using the camera,
 // read back as NV12 bytes for the virtual camera.
 //
 // Reading anything back from the GPU costs several milliseconds however small it is, so each frame is read back
-// exactly once. The person finder for the background effects shares this WebGL context, which keeps its mask on the GPU.
+// exactly once. (Auto framing also reads a tiny copy of the mask, but picks it up later, when it no longer has to wait.)
+// The person finder for the background effects shares this WebGL context, which keeps its mask on the GPU.
 
 const VISION = '../../node_modules/@mediapipe/tasks-vision';
 const MASK_SIZE = 512;
@@ -12,6 +14,10 @@ const BLUR_LONG_SIDE = 480;
 const PREVIEW_LONG_SIDE = 1920;
 // How long a backdrop's animation takes to come back round with motion at its fastest.
 const LOOP_SECONDS = 20;
+// Auto framing looks at the person on a grid this fine, and never zooms in further than this.
+const GRID = 64;
+const FOLLOW_ZOOM = 2.5;
+const FOLLOW_LOST_MS = 3000;
 
 // R'G'B' (0..1) to limited-range Y'CbCr, scaled to 0..1.
 const MATRICES = {
@@ -59,13 +65,28 @@ const HEADER = `#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 color;
-uniform float uZoom;
+uniform vec2 uVisible;
 uniform vec2 uPan;
 uniform int uTurns;
-vec2 view(vec2 p) { return (p - 0.5) / uZoom + 0.5 + uPan; }
+uniform float uKeystone;
+uniform float uWhole;
 // The picture is turned upright for the person finder, so its mask lives in upright coordinates.
 vec2 toSource(vec2 p) { return uTurns == 1 ? vec2(p.y, 1.0 - p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(1.0 - p.y, p.x) : p; }
 vec2 toUpright(vec2 p) { return uTurns == 1 ? vec2(1.0 - p.y, p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(p.y, 1.0 - p.x) : p; }
+// Where in the source a point of the finished picture comes from. The keystone spreads out the far edge of a desk that the
+// camera sees at an angle, keeping the near edge where it is.
+vec2 view(vec2 p) {
+  p = (p - 0.5) * uVisible + 0.5 + uPan;
+  if (uKeystone > 0.0) {
+    vec2 q = toUpright(p);
+    float away = 1.0 - q.y;
+    float w = 1.0 + uKeystone * away;
+    p = toSource(vec2((q.x - 0.5) / w + 0.5, 1.0 - away * (1.0 + uKeystone) / w));
+  }
+  return p;
+}
+// The mask covers what is in view, or the whole source while auto framing decides what that is.
+vec2 onMask(vec2 p) { return toUpright(uWhole > 0.5 ? view(p) : p); }
 `;
 
 // Paints a backdrop. Everything moves on whole turns of uPhase, so the animation loops without a seam, and colors
@@ -240,7 +261,7 @@ void main() {
 uniform sampler2D uSource;
 uniform sampler2D uMask;
 void main() {
-  float weight = 1.0 - smoothstep(0.05, 0.4, texture(uMask, toUpright(uv)).r) + 0.02;
+  float weight = 1.0 - smoothstep(0.05, 0.4, texture(uMask, onMask(uv)).r) + 0.02;
   color = vec4(texture(uSource, view(uv)).rgb * weight, weight);
 }`,
 
@@ -275,6 +296,8 @@ uniform float uSaturation;
 uniform float uLift;
 uniform vec3 uShadows;
 uniform vec3 uHighlights;
+uniform sampler2D uInset;
+uniform vec4 uInsetBox;
 
 void main() {
   vec2 p = view(uv);
@@ -294,7 +317,7 @@ void main() {
 
   if (uBlur > 0.5) {
     vec4 blurred = texture(uBlurred, uv);
-    float person = smoothstep(0.2, 0.65, texture(uMask, toUpright(uv)).r);
+    float person = smoothstep(0.2, 0.65, texture(uMask, onMask(uv)).r);
     c = mix(blurred.rgb / max(blurred.a, 1e-3), c, person);
   }
 
@@ -306,8 +329,15 @@ void main() {
   c = c * (1.0 - uLift) + uLift;
 
   if (uScene > 0) {
-    float person = smoothstep(0.35, 0.75, texture(uMask, toUpright(uv)).r);
+    float person = smoothstep(0.35, 0.75, texture(uMask, onMask(uv)).r);
     if (person < 0.999) c = mix(backdrop(toUpright(uv)), c, person);
+  }
+  if (uInsetBox.z > 0.0) {
+    vec2 shape = vec2(uAspect, 1.0);
+    vec2 q = (toUpright(uv) - uInsetBox.xy) / uInsetBox.zw;
+    vec2 past = abs((q - 0.5) * uInsetBox.zw * shape) - 0.5 * uInsetBox.zw * shape + 0.02;
+    float edge = length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - 0.02;
+    c = mix(c, textureLod(uInset, q, 0.0).rgb, 1.0 - smoothstep(-0.5 * uPixel, 0.5 * uPixel, edge));
   }
   color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`,
@@ -363,6 +393,35 @@ function grade(options) {
   };
 }
 
+// Where the person is on the mask's grid, as shares of the picture, or null. Stray cells are ignored by asking for at
+// least two in a row or column. The head is taken from the top of the figure.
+function measurePerson(cells) {
+  const inside = (x, y) => cells[(y * GRID + x) * 4] > 128;
+  const rows = new Array(GRID).fill(0);
+  const columns = new Array(GRID).fill(0);
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      if (!inside(x, y)) continue;
+      rows[y]++;
+      columns[x]++;
+    }
+  }
+  const top = rows.findIndex((count) => count > 1);
+  const left = columns.findIndex((count) => count > 1);
+  const right = columns.findLastIndex((count) => count > 1);
+  if (top < 0 || left < 0 || right - left < 3) return null;
+  let sum = 0;
+  let count = 0;
+  for (let y = top; y < Math.min(GRID, top + 8); y++) {
+    for (let x = 0; x < GRID; x++) {
+      if (!inside(x, y)) continue;
+      sum += x + 0.5;
+      count++;
+    }
+  }
+  return { left: left / GRID, right: (right + 1) / GRID, top: top / GRID, head: sum / count / GRID };
+}
+
 // A color like #1a2b3c as Oklab.
 function toLab(hex) {
   const [r, g, b] = [1, 3, 5].map((at) => {
@@ -396,6 +455,14 @@ export function createPicture(canvas, onFinderLost) {
   let cost = 0;
   let phase = 0;
   let phaseAt = 0;
+  let gridBuffer = null;
+  let gridFence = null;
+  let gridFrom = 0;
+  let person = null;
+  let personAt = 0;
+  let goal = null;
+  let framing = null;
+  let framingAt = 0;
 
   function compile(type, source) {
     const shader = gl.createShader(type);
@@ -435,8 +502,13 @@ export function createPicture(canvas, onFinderLost) {
 
     gl.getExtension('OES_texture_float_linear');
     shape = gl.createVertexArray();
-    textures = { source: texture() };
-    targets = { mask: target(MASK_SIZE, MASK_SIZE, gl.R8), maskNext: target(MASK_SIZE, MASK_SIZE, gl.R8) };
+    textures = { source: texture(), inset: texture() };
+    gridBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gridBuffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, GRID * GRID * 4, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gridFence = null;
+    targets = { grid: target(GRID, GRID, gl.RGBA8), mask: target(MASK_SIZE, MASK_SIZE, gl.R8), maskNext: target(MASK_SIZE, MASK_SIZE, gl.R8) };
     size = null;
     maskReady = false;
     ready = true;
@@ -505,7 +577,9 @@ export function createPicture(canvas, onFinderLost) {
       gl.uniform1i(uniforms[uniform], unit++);
     }
     gl.uniform1f(uniforms.uFlip, output ? 0 : 1);
-    gl.uniform1f(uniforms.uZoom, 1);
+    gl.uniform2f(uniforms.uVisible, 1, 1);
+    gl.uniform1f(uniforms.uKeystone, 0);
+    gl.uniform1f(uniforms.uWhole, 0);
     gl.uniform2f(uniforms.uPan, 0, 0);
     gl.uniform1i(uniforms.uTurns, 0);
     for (const [uniform, value] of Object.entries(values)) {
@@ -514,6 +588,7 @@ export function createPicture(canvas, onFinderLost) {
       if (INTEGERS.has(uniform)) gl.uniform1i(location, value);
       else if (typeof value === 'number') gl.uniform1f(location, value);
       else if (value.length === 2) gl.uniform2fv(location, value);
+      else if (value.length === 4) gl.uniform4fv(location, value);
       else gl.uniform3fv(location, value);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -533,11 +608,11 @@ export function createPicture(canvas, onFinderLost) {
 
   // A blurred background hides a mask that trails behind someone moving, so it can ease slowly and never flicker.
   // A backdrop would show the room in that trail, so there the mask has to keep up.
-  function findPerson(zoom, pan, turns, keep) {
+  function findPerson(visible, pan, turns, keep) {
     const now = performance.now();
     if (maskReady && now - maskAt < MASK_INTERVAL) return;
     // The canvas doubles as the finder's input: the picture goes onto it upright, and the preview is drawn over it later.
-    draw('copy', null, { uSource: textures.source }, { uZoom: zoom, uPan: pan, uTurns: turns });
+    draw('copy', null, { uSource: textures.source }, { uVisible: visible, uPan: pan, uTurns: turns });
     try {
       segmenter.segmentForVideo(canvas, now, (result) => {
         const found = result.confidenceMasks?.[0];
@@ -558,7 +633,69 @@ export function createPicture(canvas, onFinderLost) {
     }
   }
 
-  // options: zoom (1 or more), pan (how far the zoomed view sits from the middle, as a share of the picture's
+  // Fetches a small copy of the mask without waiting for the GPU: asked for on one frame, collected on a later one.
+  function watchPerson() {
+    if (gridFence) {
+      if (gl.clientWaitSync(gridFence, 0, 0) === gl.TIMEOUT_EXPIRED) return;
+      gl.deleteSync(gridFence);
+      gridFence = null;
+      const cells = new Uint8Array(GRID * GRID * 4);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gridBuffer);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, cells);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      const found = measurePerson(cells);
+      if (found) personAt = performance.now();
+      if (found || performance.now() - personAt > FOLLOW_LOST_MS) person = found;
+    } else if (maskReady && maskAt !== gridFrom) {
+      gridFrom = maskAt;
+      draw('copy', targets.grid, { uSource: targets.mask.texture });
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gridBuffer);
+      gl.readPixels(0, 0, GRID, GRID, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gridFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+    }
+  }
+
+  // The view that keeps the person in the picture, as a zoom and a middle in upright coordinates. It holds still for small
+  // movements and glides for big ones, so it feels like someone is working the camera rather than like it is shaking.
+  function follow(base, turns) {
+    const [wide, high] = turns % 2 ? [base[1], base[0]] : base;
+    const inside = (value, share) => Math.min(1 - share / 2, Math.max(share / 2, value));
+    const want = { zoom: 1, x: 0.5, y: 0.5 };
+    if (person) {
+      const { left, right, top, head } = person;
+      want.zoom = Math.min(FOLLOW_ZOOM, Math.max(1, wide / ((right - left) * 1.9)));
+      const across = wide / want.zoom;
+      const down = high / want.zoom;
+      const fits = right - left <= across;
+      want.x = fits ? Math.min(left + across / 2, Math.max(right - across / 2, head)) : (left + right) / 2;
+      want.y = top + 0.36 * down;
+    }
+    want.x = inside(want.x, wide / want.zoom);
+    want.y = inside(want.y, high / want.zoom);
+
+    const moved =
+      !goal ||
+      Math.abs(want.zoom / goal.zoom - 1) > 0.12 ||
+      Math.abs(want.x - goal.x) > (0.07 * wide) / goal.zoom ||
+      Math.abs(want.y - goal.y) > (0.07 * high) / goal.zoom;
+    if (moved) goal = want;
+    const now = performance.now();
+    framing ||= { zoom: 1, x: 0.5, y: 0.5 };
+    const ease = 1 - Math.exp(-Math.min(100, now - framingAt) / 600);
+    framingAt = now;
+    for (const key of ['zoom', 'x', 'y']) framing[key] += (goal[key] - framing[key]) * ease;
+
+    const visible = base.map((share) => share / framing.zoom);
+    const [x, y] = [inside(framing.x, wide / framing.zoom), inside(framing.y, high / framing.zoom)];
+    const middle = turns === 1 ? [y, 1 - x] : turns === 2 ? [1 - x, 1 - y] : turns === 3 ? [1 - y, x] : [x, y];
+    return { visible, pan: middle.map((value) => value - 0.5) };
+  }
+
+  // options: base (the share of the picture's width and height to keep before zooming, for cropping to another shape),
+  // follow (whether to frame the person automatically, which replaces zoom and pan), keystone (0 or more),
+  // inset (a playing video for the corner, or null), zoom (1 or more), pan (how far the zoomed view sits from the middle, as a share of the picture's
   // width and height), turns (0-3, how the picture will be turned afterwards), sharpen and blur (0-1),
   // look, brightness, contrast, saturation, warmth and tint (-1 to 1), and backdrop: null, or style (a name from
   // BACKDROPS), colors (three like #1a2b3c), motion (0-1), size (1 is normal) and grain (0-1).
@@ -569,11 +706,16 @@ export function createPicture(canvas, onFinderLost) {
       if (!ready) build();
       if (gl.isContextLost()) return null;
       const started = performance.now();
-      resize(frame.displayWidth, frame.displayHeight);
+      const base = options.base || [1, 1];
+      resize(Math.round(frame.displayWidth * base[0]), Math.round(frame.displayHeight * base[1]));
       const { width, height } = size;
       const zoom = Math.max(1, options.zoom);
-      const reach = 0.5 - 0.5 / zoom;
-      const pan = (options.pan || [0, 0]).map((value) => Math.min(reach, Math.max(-reach, value)));
+      let visible = base.map((share) => share / zoom);
+      let pan = (options.pan || [0, 0]).map((value, axis) => {
+        const reach = 0.5 - visible[axis] / 2;
+        return Math.min(reach, Math.max(-reach, value));
+      });
+      const whole = Boolean(options.follow && segmenter);
       const blur = options.blur > 0 && segmenter;
       const backdrop = !blur && segmenter && BACKDROPS[options.backdrop?.style] ? options.backdrop : null;
 
@@ -585,12 +727,21 @@ export function createPicture(canvas, onFinderLost) {
       if (blur) {
         gl.generateMipmap(gl.TEXTURE_2D);
       }
-      if (blur || backdrop) findPerson(zoom, pan, options.turns, blur ? [0.35, 0.8] : [0.25, 0.6]);
+      if (blur || backdrop || whole) {
+        findPerson(whole ? [1, 1] : visible, whole ? [0, 0] : pan, options.turns, blur ? [0.35, 0.8] : [0.25, 0.6]);
+      }
+      if (whole) {
+        watchPerson();
+        ({ visible, pan } = follow(base, options.turns));
+      } else if (framing) {
+        framing = goal = person = null;
+      }
+      const placing = { uVisible: visible, uPan: pan, uTurns: options.turns, uWhole: whole ? 1 : 0, uKeystone: options.keystone || 0 };
       const blurring = blur && maskReady;
       if (blurring) {
         const sigma = 1.5 + options.blur * 12.5;
         const { blurA, blurB } = targets;
-        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, { uZoom: zoom, uPan: pan, uTurns: options.turns });
+        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, placing);
         draw('gauss', blurB, { uSource: blurA.texture }, { uStep: [1 / blurA.width, 0], uSigma: sigma });
         draw('gauss', blurA, { uSource: blurB.texture }, { uStep: [0, 1 / blurA.height], uSigma: sigma });
       }
@@ -605,14 +756,24 @@ export function createPicture(canvas, onFinderLost) {
       const colors = painting ? backdrop.colors.map(toLab) : [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
 
       const graded = grade(options);
+      let insetBox = [0, 0, 0, 0];
+      if (options.inset?.videoWidth) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, textures.inset);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, options.inset);
+        const aspect = sideways ? height / width : width / height;
+        // A quarter of the longer way across, in the bottom right corner with an even margin.
+        const across = aspect >= 1 ? 0.26 : 0.42;
+        const down = (across * aspect * options.inset.videoHeight) / options.inset.videoWidth;
+        insetBox = [1 - across - 0.03 / Math.max(1, aspect), 1 - down - 0.03 * Math.min(1, aspect), across, down];
+      }
       draw(
         'finish',
         targets.picture,
-        { uSource: textures.source, uBlurred: targets.blurA.texture, uMask: targets.mask.texture },
+        { uSource: textures.source, uBlurred: targets.blurA.texture, uMask: targets.mask.texture, uInset: textures.inset },
         {
-          uZoom: zoom,
-          uPan: pan,
-          uTurns: options.turns,
+          ...placing,
+          uInsetBox: insetBox,
           uTexel: [1 / frame.displayWidth, 1 / frame.displayHeight],
           uSharpen: options.sharpen,
           uBlur: blurring ? 1 : 0,

@@ -12,6 +12,12 @@ const DEFAULTS = {
   mic: false,
   voice: false,
   rotation: 'auto',
+  beforeShow: '',
+  callZoom: 1,
+  callX: 0,
+  callY: 0,
+  selfX: 0,
+  selfY: 1,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +61,12 @@ let acquiring = Promise.resolve();
 let workingCamera = null;
 let deviceTurns = null;
 let stateTimer = 0;
+let callTrack = null;
+let callOn = false;
+let showing = false;
+let switching = 0;
+let watching = true;
+let quietTimer = 0;
 
 function save() {
   store.set('settings', settings);
@@ -102,11 +114,15 @@ function extraTurns() {
   return (deviceTurns - screenTurns() + 4) % 4;
 }
 
+function readyToShow() {
+  return showing && !switching && videoTrack?.getSettings().facingMode !== 'user';
+}
+
 // Tells the desktop app how to turn the picture, how far this camera can zoom, so it can offer the same slider, and which mic is on.
 function sendState() {
   clearTimeout(stateTimer);
   const mic = { on: audioTrack?.readyState === 'live', name: audioTrack?.label || '' };
-  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange(), mic }), 300);
+  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange(), mic, showing: readyToShow() }), 300);
 }
 
 function onTilt(event) {
@@ -131,6 +147,244 @@ async function watchTilt(permission) {
   addEventListener('deviceorientation', onTilt);
   screen.orientation?.addEventListener?.('change', sendState);
   addEventListener('orientationchange', sendState);
+}
+
+// ---------- the call from the PC ----------
+// The desktop app can send its call window back here. It sits against the edge with the front lens, so looking at the
+// people is looking at the camera, and the controls clear away because they would be in between.
+
+function calling() {
+  return document.body.classList.contains('calling');
+}
+
+function showControls() {
+  clearTimeout(quietTimer);
+  document.body.classList.remove('quiet');
+  if (calling()) quietTimer = setTimeout(() => document.body.classList.add('quiet'), 4000);
+}
+
+// Held upright the lens is above the screen. Turned sideways it is on whichever side the top of the phone went to.
+function placeCall() {
+  document.body.dataset.lens = { 1: 'right', 3: 'left' }[screenTurns()] || 'top';
+  layoutCall();
+}
+
+// The call steps aside while the back camera is showing something, so the phone is a viewfinder then.
+function showCall(on) {
+  callOn = on;
+  const show = Boolean(on && callTrack && !showing);
+  if (show === calling()) return;
+  document.body.classList.toggle('calling', show);
+  $('call').srcObject = show ? new MediaStream([callTrack]) : null;
+  $('callArea').hidden = $('fillButton').hidden = !show;
+  $('dimButton').hidden = show;
+  if (show) $('dim').hidden = true;
+  placeCall();
+  showControls();
+  if (show && watching && videoTrack?.getSettings().facingMode === 'environment') toast('Tap Flip to use the front camera with the call.');
+  else if (show && !store.get('callHint', false)) {
+    toast('Pinch the call to zoom in on people, and drag to move it.');
+    store.set('callHint', true);
+  }
+}
+
+// Sizes and places the call. callX and callY are the share of it that is cut off on the left and at the top. It never
+// leaves a gap at the lens, but can be pushed off that edge, which hides a browser's tabs and brings faces up to the lens.
+function layoutCall() {
+  const video = $('call');
+  const { clientWidth: areaWidth, clientHeight: areaHeight } = $('callArea');
+  if (!video.videoWidth || !areaWidth) return null;
+  const fit = Math.min(areaWidth / video.videoWidth, areaHeight / video.videoHeight);
+  const width = video.videoWidth * fit * settings.callZoom;
+  const height = video.videoHeight * fit * settings.callZoom;
+  const { lens } = document.body.dataset;
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const across = (offset, size, area) => (size <= area ? (area - size) / 2 : clamp(offset, area - size, 0));
+
+  let x = -settings.callX * width;
+  let y = -settings.callY * height;
+  if (lens === 'left') x = clamp(x, -0.7 * width, 0);
+  else if (lens === 'right') x = clamp(x, areaWidth - width, areaWidth - 0.3 * width);
+  else x = across(x, width, areaWidth);
+  y = lens === 'top' ? clamp(y, -0.7 * height, 0) : across(y, height, areaHeight);
+
+  Object.assign(video.style, { width: `${width}px`, height: `${height}px`, transform: `translate(${x}px, ${y}px)` });
+  $('fillButton').setAttribute('aria-pressed', String(settings.callZoom > 1.01));
+  return { x, y, width, height, areaWidth, areaHeight };
+}
+
+// Zooms around a point of the call area, which stays where it is, and moves by dx, dy on top of that.
+function moveCall(zoom, atX, atY, dx = 0, dy = 0) {
+  const now = layoutCall();
+  if (!now) return;
+  const next = Math.min(6, Math.max(1, zoom));
+  const ratio = next / settings.callZoom;
+  settings.callZoom = next;
+  settings.callX = -(atX - (atX - now.x) * ratio + dx) / (now.width * ratio);
+  settings.callY = -(atY - (atY - now.y) * ratio + dy) / (now.height * ratio);
+  const placed = layoutCall();
+  settings.callX = -placed.x / placed.width;
+  settings.callY = -placed.y / placed.height;
+}
+
+// Bigger people in one tap. Upright it stops at about a square, because filling the whole screen would drop the faces to
+// its middle, far from the lens.
+function toggleFill() {
+  const now = layoutCall();
+  if (!now) return;
+  if (settings.callZoom > 1.01) Object.assign(settings, { callZoom: 1, callX: 0, callY: 0 });
+  else {
+    const upright = document.body.dataset.lens === 'top' && now.areaHeight > now.areaWidth;
+    const height = upright ? Math.min(now.areaHeight, now.areaWidth * 1.1) : now.areaHeight;
+    moveCall(Math.max(now.areaWidth / now.width, height / now.height), now.areaWidth / 2, upright ? 0 : now.areaHeight / 2);
+  }
+  layoutCall();
+  save();
+}
+
+// One finger moves the call, two zoom it, and a tap shows or hides the controls.
+function bindCallTouch() {
+  const area = $('callArea');
+  const fingers = new Map();
+  let travelled = 0;
+  let most = 0;
+  const middle = () => {
+    const points = [...fingers.values()];
+    const box = area.getBoundingClientRect();
+    const x = points.reduce((sum, point) => sum + point.x, 0) / points.length - box.left;
+    const y = points.reduce((sum, point) => sum + point.y, 0) / points.length - box.top;
+    return { x, y, spread: points.length > 1 ? Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) : 0 };
+  };
+  area.onpointerdown = (event) => {
+    if (!fingers.size) travelled = most = 0;
+    if (fingers.size === 2) return;
+    fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    most = Math.max(most, fingers.size);
+    area.setPointerCapture(event.pointerId);
+  };
+  area.onpointermove = (event) => {
+    if (!fingers.has(event.pointerId)) return;
+    const before = middle();
+    fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const after = middle();
+    travelled += Math.hypot(after.x - before.x, after.y - before.y) + Math.abs(after.spread - before.spread);
+    // A finger is never perfectly still, so a tap must not nudge the call.
+    if (travelled < 8) return;
+    const zoom = before.spread && after.spread ? settings.callZoom * (after.spread / before.spread) : settings.callZoom;
+    moveCall(zoom, before.x, before.y, after.x - before.x, after.y - before.y);
+  };
+  area.onpointerup = area.onpointercancel = (event) => {
+    if (!fingers.delete(event.pointerId) || fingers.size) return;
+    if (travelled >= 8) return save();
+    if (event.type !== 'pointerup' || most > 1) return;
+    if (document.body.classList.contains('quiet')) return showControls();
+    clearTimeout(quietTimer);
+    document.body.classList.add('quiet');
+  };
+  // Safari's own pinch would zoom the whole page.
+  document.addEventListener('gesturestart', (event) => calling() && event.preventDefault());
+}
+
+// Your own small picture can be dragged anywhere the controls are not. The place is kept as a share of that space, so it
+// still fits when the phone is turned.
+function placeSelf() {
+  $('preview').style.setProperty('--x', settings.selfX);
+  $('preview').style.setProperty('--y', settings.selfY);
+}
+
+function bindSelf() {
+  const preview = $('preview');
+  let last = null;
+  placeSelf();
+  preview.onpointerdown = (event) => {
+    if (!calling()) return;
+    last = event;
+    preview.setPointerCapture(event.pointerId);
+    showControls();
+    event.preventDefault();
+  };
+  preview.onpointermove = (event) => {
+    if (!last || event.pointerId !== last.pointerId) return;
+    const box = preview.getBoundingClientRect();
+    // What is left of the space once the picture itself is in it, worked out from where it sits now.
+    const probe = (x, y) => {
+      preview.style.setProperty('--x', x);
+      preview.style.setProperty('--y', y);
+      return preview.getBoundingClientRect();
+    };
+    const start = probe(0, 0);
+    const end = probe(1, 1);
+    const share = (value, from, to) => (to > from ? Math.min(1, Math.max(0, (value - from) / (to - from))) : 0);
+    settings.selfX = share(box.left + event.clientX - last.clientX, start.left, end.left);
+    settings.selfY = share(box.top + event.clientY - last.clientY, start.top, end.top);
+    last = event;
+    placeSelf();
+    showControls();
+  };
+  preview.onpointerup = preview.onpointercancel = () => {
+    if (last) save();
+    last = null;
+  };
+}
+
+function bindCall() {
+  bindSelf();
+  bindCallTouch();
+  $('call').addEventListener('resize', layoutCall);
+  addEventListener('resize', layoutCall);
+  $('bar').addEventListener('click', showControls);
+  $('fillButton').onclick = toggleFill;
+  screen.orientation?.addEventListener?.('change', placeCall);
+  addEventListener('orientationchange', placeCall);
+}
+
+// ---------- remote for the desktop app ----------
+
+// The buttons only appear once the desktop app has said it understands them. Rotation then lives in the settings sheet.
+function onRemote(data) {
+  if (typeof data.watching === 'boolean' && data.watching !== watching) {
+    watching = data.watching;
+    applyEncoding();
+    showConnected();
+  }
+  if (typeof data.cover === 'boolean') {
+    $('cover').hidden = $('show').hidden = false;
+    $('turn').hidden = true;
+    $('cover').setAttribute('aria-pressed', String(data.cover));
+    $('cover').lastElementChild.textContent = data.cover ? 'Uncover' : 'Cover';
+  }
+  if (typeof data.show === 'boolean') setShowing(data.show).catch(cameraLost);
+  if (typeof data.call === 'boolean') showCall(data.call);
+}
+
+function command(data) {
+  signal({ kind: 'command', session, ...data });
+}
+
+function showConnected() {
+  if (pc?.connectionState === 'connected') setStatus(watching ? 'Live on your PC' : 'Ready. Your webcam is on', watching ? 'live' : '');
+}
+
+// Goes to the back camera to show something, and afterwards back to the one before. The desktop app waits to be told the
+// switch is done (see sendState), so nobody sees the front camera without its blur.
+async function setShowing(on) {
+  if (on === showing) return;
+  showing = on;
+  $('show').setAttribute('aria-pressed', String(on));
+  showCall(callOn);
+  if (on) settings.beforeShow ||= settings.camera;
+  const wanted = on ? 'environment' : settings.beforeShow || settings.camera;
+  if (!on) settings.beforeShow = '';
+  save();
+  if (wanted === settings.camera) return sendState();
+  switching++;
+  settings.camera = wanted;
+  try {
+    await acquireVideo();
+  } finally {
+    switching--;
+    sendState();
+  }
 }
 
 function targetBitrate() {
@@ -317,6 +571,8 @@ async function applyEncoding() {
   if (!videoSender) return;
   const parameters = videoSender.getParameters();
   if (!parameters.encodings?.length) parameters.encodings = [{}];
+  // While the PC uses its own webcam, sending would only warm the phone.
+  parameters.encodings[0].active = watching;
   parameters.encodings[0].maxBitrate = targetBitrate();
   parameters.encodings[0].maxFramerate = settings.fps;
   parameters.degradationPreference = settings.priority;
@@ -357,6 +613,9 @@ function negotiate() {
 
 function closePeer() {
   if (!pc) return;
+  showCall(false);
+  callTrack = null;
+  watching = true;
   pc.onconnectionstatechange = null;
   pc.onicecandidate = null;
   pc.close();
@@ -381,6 +640,12 @@ function startPeer() {
   videoSender = videoTransceiver.sender;
   audioSender = pc.addTransceiver('audio', { direction: 'sendonly', streams: [outgoing] }).sender;
   if (audioTrack) audioSender.replaceTrack(audioTrack);
+  // Room for the call window, whether or not the desktop app sends one. Must stay the second video slot.
+  const callReceiver = pc.addTransceiver('video', { direction: 'recvonly' }).receiver;
+  callTrack = callReceiver.track;
+  try {
+    callReceiver.jitterBufferTarget = 0;
+  } catch {}
   try {
     applyCodec();
   } catch {}
@@ -391,7 +656,7 @@ function startPeer() {
     if (pc !== active) return;
     const state = pc.connectionState;
     if (state === 'connected') {
-      setStatus('Live on your PC', 'live');
+      showConnected();
       applyEncoding();
     } else if (state === 'connecting') {
       setStatus('Connecting', '');
@@ -416,6 +681,7 @@ async function onSignal(data) {
     if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
     else pendingCandidates.push(data.candidate);
   } else if (data.kind === 'control') {
+    onRemote(data);
     if (Number.isFinite(data.zoom) && !$('zoomRow').hidden) setZoom(data.zoom);
   }
 }
@@ -540,6 +806,8 @@ function bindControls() {
     await acquireVideo().catch(cameraLost);
   };
   $('flip').onclick = async () => {
+    // Leaving the back camera is the same as being done showing.
+    if (showing) return command({ show: false });
     const facing = videoTrack?.getSettings().facingMode || settings.camera;
     settings.camera = facing === 'user' ? 'environment' : 'user';
     $('flip').disabled = true;
@@ -607,7 +875,10 @@ function bindControls() {
     save();
     if (settings.mic) setMic(true);
   };
+  $('show').onclick = () => command({ show: !showing });
+  $('cover').onclick = () => command({ cover: $('cover').getAttribute('aria-pressed') !== 'true' });
   bindFullScreen();
+  bindCall();
   $('mic').onclick = async () => {
     await setMic(!settings.mic);
     if (settings.mic) toast('Mic is on. The Sound tab on your PC shows what to choose.');
@@ -626,6 +897,11 @@ function bindControls() {
 }
 
 async function begin() {
+  // The page was closed while showing something.
+  if (settings.beforeShow) {
+    settings.camera = settings.beforeShow;
+    settings.beforeShow = '';
+  }
   const tiltPermission = window.DeviceOrientationEvent?.requestPermission ? DeviceOrientationEvent.requestPermission() : 'granted';
   $('startError').hidden = true;
   if (!navigator.mediaDevices?.getUserMedia) {

@@ -314,7 +314,7 @@ button:disabled {
 .tabs {
   display: flex;
   flex: none;
-  gap: 18px;
+  gap: 13px;
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
 }
@@ -698,6 +698,108 @@ button.icon svg {
   color: var(--ink);
   font-weight: 600;
   user-select: text;
+}
+
+/* What you reach for in the middle of a call. */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 28px;
+  padding-top: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.actions button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--panel);
+}
+
+.covered #preview,
+.covered #processed {
+  opacity: 0.25;
+}
+
+.presets {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.presets div {
+  display: flex;
+  gap: 6px;
+}
+
+.presets button:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.presets small {
+  color: var(--muted);
+}
+
+.presets:empty {
+  display: none;
+}
+
+/* Open windows to choose from, each a small picture over its name. */
+.windows {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.windows button {
+  height: auto;
+  min-width: 0;
+  padding: 6px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.windows img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 5px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.windows span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#callName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tips {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.tips li {
+  margin: 6px 0;
+}
+
+.tips b {
+  color: var(--ink);
 }
 
 details {

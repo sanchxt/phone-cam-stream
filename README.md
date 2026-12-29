@@ -6,6 +6,11 @@ Use your phone's camera as a real webcam on Windows. The phone side is a web pag
 - **PC:** a small desktop app receives the video and registers a camera called **Phone Cam Stream**, which shows up in Zoom, Discord, OBS, Teams, browsers and anything else that lists webcams.
 - **Quality is set from the phone:** 720p to 4K, 24/30/60 fps, bitrate, codec, lens, zoom and light.
 - **The picture is finished on the PC:** zoom, sharpening, color (looks, brightness, contrast, saturation, warmth, tint) background blur and drawn backdrops, all in the desktop app.
+- **Works with webcams too:** pick a USB webcam or capture card as the camera, and it gets the same picture tools.
+- **Follow me:** zooms and moves to keep you in the picture.
+- **Show something:** one tap hands the picture to the phone's back camera, for a page, a product or your desk.
+- **Cover the camera** from the PC, the phone or a shortcut, and save your setups as presets.
+- **See the call on your phone:** show your Zoom or Meet window next to the phone's front camera, so looking at people is looking at the lens.
 - **Audio (optional):** send the phone's microphone to the PC, or delay your PC microphone so it lines up with the video.
 
 Video travels directly between the phone and the PC over your Wi-Fi (WebRTC, encrypted). The pairing server only helps the two find each other.
@@ -55,10 +60,38 @@ The Sound tab walks through the same steps, shows a level bar while it hears you
 
 **Why VB-CABLE?** Windows has no built-in way for an app to create a microphone, so the sound goes through a virtual audio cable: the app plays into one end, and other apps listen to the other end. [VB-CABLE](https://vb-cable.com) by VB-Audio comes with the app, either from the installer or from the **Sound** tab later. Windows may need a restart before the cable shows up. Removing Phone Cam Stream leaves VB-CABLE installed; it has its own entry in Windows' list of apps.
 
+For a walkthrough with an iPhone, or to connect over a cable, see [Use an iPhone as a webcam on Windows](docs/iphone-webcam-windows.md).
+
+## See the call on your phone
+
+1. Open your call, then choose its window in the desktop app's **Call** tab. It shows up on the phone, against the edge where the front camera is.
+2. On the phone, tap **Flip** to use the front camera, and stand it upright at eye level.
+3. Turn on **Fill the frame** in the **Picture** tab, so the upright picture has no black bars.
+
+The controls on the phone clear away after a few seconds; tap the call to bring them back. Pinch the call to zoom in and drag it to put a face right by the lens, or tap **Fill** for a quick crop. Your own small picture can be dragged out of the way. The call window can sit behind other windows, but it freezes when minimized. Its picture goes straight to your phone like the camera's does, and its sound stays on the PC.
+
+## Show something
+
+Tap **Show** on the phone, or **Show something** in the desktop app. The phone switches to its back camera and takes over the picture; tap again to go back. If a webcam is your main camera, you stay in the corner meanwhile. Blur, backdrops and colors step aside, so the thing you show looks as it is. **Call → Straighten** evens out a desk seen at an angle.
+
+## Cover, presets and shortcuts
+
+**Cover camera** sends a "Be right back" card until you uncover it. It hides the picture only: your microphone stays on. If the video drops out for a moment, others keep seeing the last picture for 15 seconds before a card replaces it.
+
+Presets, in the **Picture** tab, save the camera, framing, background and colors together.
+
+| Shortcut | What it does |
+| --- | --- |
+| `Ctrl+Alt+Shift+C` | Cover or uncover the camera |
+| `Ctrl+Alt+Shift+S` | Show something, or stop |
+| `Ctrl+Alt+Shift+1` to `9` | Use a preset |
+
+They work from any app, and can be turned off in the **App** tab.
+
 ## How it works
 
 ```
-phone browser ──WebRTC (direct, over Wi-Fi)──► desktop app ──named pipe──► virtual camera ──► Zoom, OBS, ...
+phone browser ◄─WebRTC (direct, over Wi-Fi)─► desktop app ──named pipe──► virtual camera ──► Zoom, OBS, ...
       │                                            │
       └──────────── pairing server (WebSocket) ────┘   only exchanges connection details
 ```
@@ -67,7 +100,7 @@ phone browser ──WebRTC (direct, over Wi-Fi)──► desktop app ──named
 | --- | --- |
 | `web/` | The phone page. Plain HTML, CSS and JavaScript, no build step. |
 | `server/` | Node server that serves `web/` and relays pairing messages. |
-| `desktop/` | Electron app: receives the stream, applies zoom and effects, feeds the camera, handles audio. |
+| `desktop/` | Electron app: receives the stream, applies zoom and effects, feeds the camera, handles audio, sends the call window to the phone. |
 | `vcam/` | C++ Media Foundation virtual camera (`PhoneCamSource.dll`) and the helper that registers it for the session. |
 | `desktop/vendor/vbcable/` | VB-Audio's VB-CABLE package, as published (pack 46). Not our code. |
 | `tools/` | A simulated phone for development. |
@@ -107,6 +140,10 @@ npm run dist
 Keep the repository somewhere all users can read (not under your user profile) while developing: the Windows camera service loads the DLL under a service account.
 
 To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` from `desktop/` opens the phone page with a synthetic camera, and `node vcam/test/pattern.js` feeds a test pattern straight into the camera. The synthetic camera can zoom like a phone's; set `FAKE_ZOOM=0` to try the desktop app's own digital zoom instead.
+
+## What it connects to
+
+The pairing server, Google's and Cloudflare's STUN servers (which tell the phone and PC their own addresses), and GitHub once a day to see whether there is a new version. The last one can be turned off in the **App** tab.
 
 ## Troubleshooting
 

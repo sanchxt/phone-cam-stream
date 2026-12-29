@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, Tray, desktopCapturer, globalShortcut, ipcMain, shell, session, nativeImage, nativeTheme } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,6 +11,15 @@ const SERVER_OVERRIDE = process.env.PCS_SERVER;
 const DEFAULTS = {
   server: DEFAULT_SERVER,
   room: null,
+  source: 'phone',
+  autoFrame: false,
+  straighten: 0,
+  deskRotate: 0,
+  showCorner: true,
+  presets: [],
+  hotkeys: true,
+  checkUpdates: true,
+  skippedVersion: '',
   fill: false,
   mirror: false,
   rotate: 0,
@@ -81,6 +90,8 @@ let tray = null;
 let host = null;
 let quitting = false;
 let saveTimer = null;
+let pickedWindow = null;
+let covered = false;
 let camera = { state: 'starting', detail: '' };
 
 function loadSettings() {
@@ -142,6 +153,15 @@ function startCamera() {
   });
 }
 
+// Every open window except this one, for choosing which to show on the phone. Minimized windows have no picture to list.
+async function listWindows() {
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 320, height: 180 } });
+  const own = window?.getMediaSourceId();
+  return sources
+    .filter((source) => source.id !== own && source.name && !source.thumbnail.isEmpty())
+    .map((source) => ({ id: source.id, name: source.name, thumbnail: source.thumbnail.toDataURL() }));
+}
+
 function frame() {
   return nativeTheme.shouldUseDarkColors ? FRAME.dark : FRAME.light;
 }
@@ -197,16 +217,36 @@ function createWindow() {
   }
 }
 
-function createTray() {
-  tray = new Tray(nativeImage.createFromPath(trayIcon).resize({ width: 16, height: 16 }));
-  tray.setToolTip('Phone Cam Stream');
-  tray.setContextMenu(
+// Shortcuts that work from any app. Returns the ones another program already owns.
+function setHotkeys() {
+  globalShortcut.unregisterAll();
+  if (!settings.hotkeys) return [];
+  const keys = { C: 'cover', S: 'show' };
+  for (let number = 1; number <= 9; number++) keys[number] = `preset${number}`;
+  return Object.keys(keys).filter((key) => {
+    try {
+      return !globalShortcut.register(`Control+Alt+Shift+${key}`, () => window?.webContents.send('action', keys[key]));
+    } catch {
+      return true;
+    }
+  });
+}
+
+function showTray() {
+  tray?.setToolTip(covered ? 'Phone Cam Stream (camera covered)' : 'Phone Cam Stream');
+  tray?.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Phone Cam Stream', click: showWindow },
+      { label: 'Cover camera', type: 'checkbox', checked: covered, click: () => window?.webContents.send('action', 'cover') },
       { type: 'separator' },
       { label: 'Quit', click: () => app.quit() },
     ])
   );
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(trayIcon).resize({ width: 16, height: 16 }));
+  showTray();
   tray.on('click', showWindow);
 }
 
@@ -223,9 +263,20 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.on('updated', paintFrame);
     app.setAppUserModelId('com.sanchxt.phonecamstream');
 
-    const allowed = ['media', 'speaker-selection', 'mediaKeySystem'];
+    const allowed = ['media', 'speaker-selection', 'mediaKeySystem', 'display-capture'];
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(allowed.includes(permission)));
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => allowed.includes(permission));
+
+    // Only a window just chosen in the app can be captured, and each choice counts once.
+    session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+      const video = pickedWindow;
+      pickedWindow = null;
+      callback(video ? { video } : {});
+    });
+    ipcMain.handle('windows:list', listWindows);
+    ipcMain.handle('windows:pick', (_event, { id, name }) => {
+      pickedWindow = { id: String(id), name: String(name) };
+    });
 
     ipcMain.on('settings:get', (event) => (event.returnValue = { ...settings, server: SERVER_OVERRIDE || settings.server }));
     ipcMain.on('settings:set', (_event, patch) => {
@@ -237,6 +288,11 @@ if (!app.requestSingleInstanceLock()) {
       if ('launchAtLogin' in patch) {
         app.setLoginItemSettings({ openAtLogin: Boolean(settings.launchAtLogin), args: ['--hidden'] });
       }
+    });
+    ipcMain.handle('hotkeys:set', setHotkeys);
+    ipcMain.on('covered', (_event, on) => {
+      covered = Boolean(on);
+      showTray();
     });
     ipcMain.handle('camera:get', () => camera);
     ipcMain.handle('visible', isVisible);
@@ -256,6 +312,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    globalShortcut.unregisterAll();
     if (saveTimer) saveSettings();
     host?.stdin.end();
   });

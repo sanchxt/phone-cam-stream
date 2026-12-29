@@ -84,6 +84,58 @@ button {
   transform: scaleX(-1);
 }
 
+/* The PC's call window. The script sizes and places it against the edge where the front lens is. */
+#callArea {
+  position: fixed;
+  inset: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  z-index: 1;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+}
+
+#call {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+/* Your own picture shrinks to a corner away from the lens, and leaves with the controls. */
+.calling {
+  background: #000;
+}
+
+/* --x and --y run from 0 to 1 across the space it can be dragged in, which leaves out the controls. */
+.calling #preview {
+  --left: calc(env(safe-area-inset-left) + 12px);
+  --right: calc(env(safe-area-inset-right) + 12px);
+  --top: calc(env(safe-area-inset-top) + 12px);
+  --bottom: calc(env(safe-area-inset-bottom) + 92px);
+  inset: calc(var(--top) + var(--y, 1) * (100% - var(--top) - var(--bottom))) auto auto
+    calc(var(--left) + var(--x, 0) * (100% - var(--left) - var(--right)));
+  translate: calc(var(--x, 0) * -100%) calc(var(--y, 1) * -100%);
+  touch-action: none;
+  z-index: 2;
+  width: auto;
+  height: 150px;
+  max-width: 40%;
+  border-radius: 12px;
+}
+
+.quiet #preview,
+.quiet #hud,
+.quiet #bar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#preview,
+#hud,
+#bar {
+  transition: opacity 0.25s;
+}
+
 /* ---------- landing and start screens ---------- */
 
 .screen {
@@ -367,6 +419,12 @@ h1 {
   color: var(--accent);
 }
 
+#fillButton[aria-pressed='true'],
+#show[aria-pressed='true'],
+#cover[aria-pressed='true'] {
+  background: rgba(236, 235, 231, 0.16);
+}
+
 #mic[aria-pressed='true'] .slash {
   display: none;
 }
@@ -628,6 +686,12 @@ input[type='range'] {
     height: 50px;
     margin: 4px 0;
     padding: 0 6px;
+  }
+
+  .calling #preview {
+    --right: calc(env(safe-area-inset-right) + 96px);
+    --bottom: calc(env(safe-area-inset-bottom) + 12px);
+    height: 96px;
   }
 
   #sheet {
