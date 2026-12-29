@@ -10,7 +10,7 @@ Windows 11 can use an Android phone as a webcam by itself, but not an iPhone. Th
 4. Tap **Start camera** and allow the camera and motion.
 5. In Zoom, Teams, Meet, Discord or OBS, choose **Phone Cam Stream** as the camera.
 
-To get back to it quickly, use **Share → Add to Home Screen** in Safari.
+To get back to it quickly, use **Share → Add to Home Screen** in Safari once you are connected. If you make a new code in the desktop app later, add it again.
 
 ## Look people in the eye
 
@@ -27,6 +27,8 @@ A cable helps when Wi-Fi is busy, or blocks devices from reaching each other as 
 
 - **iPhone:** install Apple Devices or iTunes on the PC for the driver, plug the phone in, tap **Trust**, then turn on **Settings → Personal Hotspot**. Your plan has to include the hotspot.
 - **Android:** plug the phone in and turn on **USB tethering** in the hotspot settings.
+
+The iPhone way does not work for everyone: while it is a hotspot, Safari may only offer its mobile data address, and then the video cannot reach the PC. If it stays on "Connecting", go back to a shared Wi-Fi.
 
 Then open the page on the phone as usual. The video stays on the cable, but the PC may use the phone's mobile data for everything else, your call included.
 

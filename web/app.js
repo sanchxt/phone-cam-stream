@@ -1,5 +1,7 @@
 const RESOLUTIONS = { '720p': [1280, 720], '1080p': [1920, 1080], '1440p': [2560, 1440], '4K': [3840, 2160] };
 const AUTO_MBPS = { '720p': [6, 9], '1080p': [12, 18], '1440p': [20, 30], '4K': [40, 60] };
+const RELAY_MBPS = 2.5;
+const RESTING = { fps: 5, mbps: 1 };
 const CAMERA_RETRIES = [300, 700, 1500];
 const CODEC_NAMES = { H264: 'H.264', H265: 'HEVC (H.265)', VP8: 'VP8', VP9: 'VP9', AV1: 'AV1' };
 const DEFAULTS = {
@@ -11,6 +13,7 @@ const DEFAULTS = {
   priority: 'maintain-resolution',
   mic: false,
   voice: false,
+  glow: false,
   rotation: 'auto',
   beforeShow: '',
   callZoom: 1,
@@ -38,6 +41,8 @@ const store = {
 };
 
 const settings = { ...DEFAULTS, ...store.get('settings', {}) };
+// Someone else's PC sent this link: use it once and don't remember it.
+const guest = new URLSearchParams(location.search).has('guest');
 const outgoing = new MediaStream();
 let room = /^[A-Za-z0-9_-]{16,64}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : null;
 let iceServers = [];
@@ -67,6 +72,13 @@ let showing = false;
 let switching = 0;
 let watching = true;
 let quietTimer = 0;
+let resting = false;
+let relayed = false;
+let onAir = null;
+let soundOnly = false;
+let paused = false;
+let stuckAt = '';
+let stuckTimer = 0;
 
 function save() {
   store.set('settings', settings);
@@ -78,6 +90,31 @@ function toast(text) {
   element.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (element.hidden = true), 3500);
+}
+
+// ---------- when it does not connect ----------
+// Says what is probably wrong once a step has taken too long. Retrying a step does not start its clock again.
+
+function waitingFor(step) {
+  if (step === stuckAt) return;
+  stuckAt = step;
+  clearTimeout(stuckTimer);
+  $('help').hidden = true;
+  if (step) stuckTimer = setTimeout(showHelp, 10000);
+}
+
+function showHelp() {
+  const texts = {
+    server: "This phone can't reach the pairing server. Check its internet connection.",
+    pc: guest
+      ? 'The person who invited you is not connected yet. Keep this page open.'
+      : 'Open Phone Cam Stream on your PC. If it is already open, scan its code again.',
+    video: guest
+      ? 'Your network seems to block the video. Turn off any VPN, or switch between Wi-Fi and mobile data.'
+      : 'Your PC was found, but the video cannot get through. Put both on the same Wi-Fi, not a guest network, and turn off any VPN.',
+  };
+  $('helpText').textContent = texts[stuckAt] || '';
+  $('help').hidden = !texts[stuckAt];
 }
 
 function setStatus(text, state) {
@@ -122,7 +159,7 @@ function readyToShow() {
 function sendState() {
   clearTimeout(stateTimer);
   const mic = { on: audioTrack?.readyState === 'live', name: audioTrack?.label || '' };
-  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange(), mic, showing: readyToShow() }), 300);
+  stateTimer = setTimeout(() => session && signal({ kind: 'state', session, rotation: extraTurns() * 90, zoom: zoomRange(), mic, camera: !soundOnly, showing: readyToShow() }), 300);
 }
 
 function onTilt(event) {
@@ -178,6 +215,7 @@ function showCall(on) {
   $('call').srcObject = show ? new MediaStream([callTrack]) : null;
   $('callArea').hidden = $('fillButton').hidden = !show;
   $('dimButton').hidden = show;
+  showGlow();
   if (show) $('dim').hidden = true;
   placeCall();
   showControls();
@@ -347,6 +385,16 @@ function onRemote(data) {
     applyEncoding();
     showConnected();
   }
+  // Nothing on the PC is looking: rest until something does.
+  if (typeof data.idle === 'boolean' && data.idle !== resting) {
+    resting = data.idle;
+    applyEncoding();
+    showConnected();
+  }
+  if (typeof data.air === 'boolean') {
+    onAir = data.air;
+    showConnected();
+  }
   if (typeof data.cover === 'boolean') {
     $('cover').hidden = $('show').hidden = false;
     $('turn').hidden = true;
@@ -362,7 +410,12 @@ function command(data) {
 }
 
 function showConnected() {
-  if (pc?.connectionState === 'connected') setStatus(watching ? 'Live on your PC' : 'Ready. Your webcam is on', watching ? 'live' : '');
+  if (pc?.connectionState !== 'connected') return;
+  if (paused) setStatus('Paused. Nobody sees or hears you', '');
+  else if (soundOnly) setStatus('Microphone is on your PC', 'live');
+  else if (onAir !== null) setStatus(onAir ? (guest ? 'On screen. Others can see you' : 'On screen') : 'Connected. Not on screen yet', onAir ? 'live' : '');
+  else if (!watching) setStatus('Ready. Your webcam is on', '');
+  else setStatus(resting ? 'Ready. Resting until an app needs it' : 'Live on your PC', 'live');
 }
 
 // Goes to the back camera to show something, and afterwards back to the one before. The desktop app waits to be told the
@@ -388,9 +441,33 @@ async function setShowing(on) {
 }
 
 function targetBitrate() {
-  if (settings.bitrate) return settings.bitrate * 1e6;
+  if (resting) return RESTING.mbps * 1e6;
   const [low, high] = AUTO_MBPS[settings.resolution];
-  return (settings.fps > 30 ? high : low) * 1e6;
+  const mbps = settings.bitrate || (settings.fps > 30 ? high : low);
+  return Math.min(mbps, relayed ? RELAY_MBPS : Infinity) * 1e6;
+}
+
+function targetRate() {
+  return resting ? RESTING.fps : settings.fps;
+}
+
+// Everything sent through a relay is paid for by whoever runs it, so the picture is kept modest there.
+async function noteRoute() {
+  const report = await pc.getStats();
+  let pair = null;
+  report.forEach((entry) => {
+    if (entry.type === 'candidate-pair' && entry.nominated && entry.state === 'succeeded') pair = entry;
+  });
+  relayed = [pair?.localCandidateId, pair?.remoteCandidateId].some((id) => report.get(id)?.candidateType === 'relay');
+  if (relayed) applyEncoding();
+}
+
+// The screen as a soft light, for the front camera in a dark room.
+function showGlow() {
+  const front = videoTrack?.getSettings().facingMode === 'user';
+  $('glowRow').hidden = !front;
+  $('glow').checked = settings.glow;
+  document.body.classList.toggle('glowing', Boolean(front && settings.glow && !calling()));
 }
 
 function videoConstraints() {
@@ -414,6 +491,7 @@ function describeTrack() {
   const rate = Math.round(actual.frameRate || 0);
   $('actual').textContent = `Camera is giving ${long}×${short} at ${rate} fps.`;
   $('preview').classList.toggle('mirrored', actual.facingMode === 'user');
+  showGlow();
   if (long < width || short < height || rate < settings.fps - 1) {
     toast(`This camera can only do ${long}×${short} at ${rate} fps here.`);
   }
@@ -499,6 +577,7 @@ function acquireVideo() {
       problem = error.name === 'NotAllowedError' ? 'Access to that camera was blocked.' : `That camera could not be opened (${error.name}).`;
     }
     videoTrack = stream.getVideoTracks()[0];
+    videoTrack.enabled = !paused;
     const facing = videoTrack.getSettings().facingMode;
     if (['environment', 'user'].includes(settings.camera) && ['environment', 'user'].includes(facing) && facing !== settings.camera) {
       settings.camera = facing;
@@ -555,6 +634,7 @@ async function setMic(enabled) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints() });
       audioTrack = stream.getAudioTracks()[0];
+      audioTrack.enabled = !paused;
       outgoing.addTrack(audioTrack);
     } catch {
       settings.mic = false;
@@ -574,7 +654,7 @@ async function applyEncoding() {
   // While the PC uses its own webcam, sending would only warm the phone.
   parameters.encodings[0].active = watching;
   parameters.encodings[0].maxBitrate = targetBitrate();
-  parameters.encodings[0].maxFramerate = settings.fps;
+  parameters.encodings[0].maxFramerate = targetRate();
   parameters.degradationPreference = settings.priority;
   try {
     await videoSender.setParameters(parameters);
@@ -616,6 +696,8 @@ function closePeer() {
   showCall(false);
   callTrack = null;
   watching = true;
+  resting = relayed = false;
+  onAir = null;
   pc.onconnectionstatechange = null;
   pc.onicecandidate = null;
   pc.close();
@@ -628,11 +710,12 @@ function closePeer() {
 
 function startPeer() {
   closePeer();
-  if (!peerPresent || !videoTrack) return;
+  if (!peerPresent || (!videoTrack && !soundOnly)) return;
+  waitingFor('video');
 
   session = crypto.randomUUID();
   pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
-  videoTransceiver = pc.addTransceiver(videoTrack, {
+  videoTransceiver = pc.addTransceiver(videoTrack || 'video', {
     direction: 'sendonly',
     streams: [outgoing],
     sendEncodings: [{ maxBitrate: targetBitrate(), maxFramerate: settings.fps }],
@@ -656,6 +739,8 @@ function startPeer() {
     if (pc !== active) return;
     const state = pc.connectionState;
     if (state === 'connected') {
+      waitingFor('');
+      noteRoute().catch(() => {});
       showConnected();
       applyEncoding();
     } else if (state === 'connecting') {
@@ -691,8 +776,37 @@ function setPeerPresent(present) {
   if (present) startPeer();
   else {
     closePeer();
-    setStatus('Waiting for the desktop app', '');
+    waitingFor('pc');
+    setStatus(guest ? 'Waiting for the other side' : 'Waiting for the desktop app', '');
   }
+}
+
+// Tells this phone apart from any other that opens the same guest link. It lasts as long as the browser tab.
+function guestKey() {
+  try {
+    const known = sessionStorage.getItem('key');
+    if (known) return known;
+    const key = crypto.randomUUID();
+    sessionStorage.setItem('key', key);
+    return key;
+  } catch {
+    return (guestKey.fallback ||= crypto.randomUUID());
+  }
+}
+
+// The last screen a guest sees. The camera and microphone are off from here on.
+function finish(title, lead) {
+  replaced = true;
+  waitingFor('');
+  closePeer();
+  for (const track of [videoTrack, audioTrack]) track?.stop();
+  videoTrack = audioTrack = null;
+  socket?.close();
+  wakeLock?.release().catch(() => {});
+  $('overTitle').textContent = title;
+  $('overLead').textContent = lead;
+  $('live').hidden = true;
+  $('over').hidden = false;
 }
 
 function connectSocket() {
@@ -702,23 +816,29 @@ function connectSocket() {
   const active = socket;
   socket.onopen = () => {
     socketRetry = 0;
-    socket.send(JSON.stringify({ type: 'join', room, role: 'phone' }));
+    socket.send(JSON.stringify({ type: 'join', room, role: 'phone', key: guest ? guestKey() : undefined }));
   };
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.iceServers) iceServers = message.iceServers;
     if (message.type === 'joined') setPeerPresent(message.peer);
     else if (message.type === 'peer') setPeerPresent(message.present);
     else if (message.type === 'signal') onSignal(message.data).catch(() => {});
   };
   socket.onclose = (event) => {
-    if (socket !== active) return;
+    if (socket !== active || replaced) return;
+    if (event.code === 4005) return finish('This link was already used', 'It works for one phone only. Ask for a new one.');
+    if (event.code === 4006) return finish("You're done", 'The other side ended the connection. Your camera is off.');
     if (event.code === 4001) {
       replaced = true;
       closePeer();
       setStatus('Opened in another tab', 'bad');
       return;
     }
-    if (pc?.connectionState !== 'connected') setStatus('Reconnecting', 'bad');
+    if (pc?.connectionState !== 'connected') {
+      waitingFor('server');
+      setStatus('Reconnecting', 'bad');
+    }
     socketRetry = Math.min(socketRetry + 1, 5);
     setTimeout(connectSocket, socketRetry * 1000);
   };
@@ -731,9 +851,10 @@ async function keepAwake() {
 }
 
 async function recover() {
+  if (guest && replaced) return;
   await keepAwake();
   await new Promise((resolve) => setTimeout(resolve, 600));
-  if (!videoTrack || videoTrack.readyState === 'ended' || videoTrack.muted) {
+  if (!soundOnly && (!videoTrack || videoTrack.readyState === 'ended' || videoTrack.muted)) {
     await acquireVideo().catch(cameraLost);
   }
   if (settings.mic && (!audioTrack || audioTrack.readyState === 'ended')) await setMic(true);
@@ -875,6 +996,23 @@ function bindControls() {
     save();
     if (settings.mic) setMic(true);
   };
+  $('glow').onchange = (event) => {
+    settings.glow = event.target.checked;
+    save();
+    showGlow();
+  };
+  $('hideHelp').onclick = () => ($('help').hidden = true);
+  $('pause').hidden = $('leave').hidden = !guest;
+  // The person who invited them can turn the picture, and the bar has no room to spare.
+  if (guest) $('turn').hidden = true;
+  $('pause').onclick = () => {
+    paused = !paused;
+    for (const track of [videoTrack, audioTrack]) if (track) track.enabled = !paused;
+    $('pause').setAttribute('aria-pressed', String(paused));
+    $('pause').lastElementChild.textContent = paused ? 'Resume' : 'Pause';
+    showConnected();
+  };
+  $('leave').onclick = () => finish("You've left", 'Your camera is off. You can close this page.');
   $('show').onclick = () => command({ show: !showing });
   $('cover').onclick = () => command({ cover: $('cover').getAttribute('aria-pressed') !== 'true' });
   bindFullScreen();
@@ -896,13 +1034,14 @@ function bindControls() {
   });
 }
 
-async function begin() {
+async function begin(onlySound) {
+  soundOnly = onlySound;
   // The page was closed while showing something.
   if (settings.beforeShow) {
     settings.camera = settings.beforeShow;
     settings.beforeShow = '';
   }
-  const tiltPermission = window.DeviceOrientationEvent?.requestPermission ? DeviceOrientationEvent.requestPermission() : 'granted';
+  const tiltPermission = soundOnly ? 'denied' : window.DeviceOrientationEvent?.requestPermission ? DeviceOrientationEvent.requestPermission() : 'granted';
   $('startError').hidden = true;
   if (!navigator.mediaDevices?.getUserMedia) {
     $('startError').textContent = 'This browser cannot use the camera. On iPhone, open this page in Safari.';
@@ -910,7 +1049,7 @@ async function begin() {
     return;
   }
   try {
-    await acquireVideo();
+    if (!soundOnly) await acquireVideo();
   } catch (error) {
     $('startError').textContent =
       error.name === 'NotAllowedError'
@@ -920,20 +1059,34 @@ async function begin() {
     return;
   }
 
+  if (soundOnly) {
+    await setMic(true);
+    if (!settings.mic) {
+      $('startError').textContent = 'Microphone access was blocked. Allow it in your browser settings and try again.';
+      $('startError').hidden = false;
+      return;
+    }
+  }
+
   $('start').hidden = true;
   $('live').hidden = false;
-  setStatus('Waiting for the desktop app', '');
-  store.set('room', room);
+  document.body.classList.toggle('sound-only', soundOnly);
+  $('soundOnly').hidden = !soundOnly;
+  setStatus('Connecting', '');
+  if (!guest) store.set('room', room);
   bindControls();
   watchTilt(tiltPermission);
   listCodecs();
-  await listCameras().catch(() => {});
-  if (settings.mic) await setMic(true);
+  if (!soundOnly) {
+    await listCameras().catch(() => {});
+    if (settings.mic) await setMic(true);
+  }
   await keepAwake();
   iceServers = await fetch('config.json')
     .then((response) => response.json())
     .then((config) => config.iceServers)
     .catch(() => []);
+  waitingFor('server');
   connectSocket();
   setInterval(() => pollStats().catch(() => {}), 1000);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && recover());
@@ -942,8 +1095,15 @@ async function begin() {
 
 function init() {
   const remembered = store.get('room', null);
+  const apple = navigator.standalone !== undefined;
+  const fromHomeScreen = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  // iPhones give a home screen page storage of its own, so its address has to carry the pairing code. With a manifest
+  // they would save the address in there instead of this one.
+  if (!apple && !guest) document.head.append(Object.assign(document.createElement('link'), { rel: 'manifest', href: 'manifest.webmanifest' }));
+  if (!room && fromHomeScreen) room = remembered;
   if (!room) {
     $('landing').hidden = false;
+    $('lost').hidden = !fromHomeScreen;
     if (remembered) {
       $('resume').hidden = false;
       $('download').classList.remove('primary');
@@ -955,7 +1115,13 @@ function init() {
     return;
   }
   $('start').hidden = false;
-  $('begin').onclick = begin;
+  $('begin').onclick = () => begin(false);
+  $('beginSound').onclick = () => begin(true);
+  if (!guest) return;
+  $('beginSound').hidden = true;
+  $('startTitle').textContent = "You're invited to share your camera";
+  $('startLead').textContent = 'The person who sent you this link will see your camera, and can show it in their video call or recording. You can pause or leave at any time.';
+  $('startNote').textContent = "Your microphone stays off until you tap Mic. You won't hear the other side here, so stay on your call with them.";
 }
 
 init();

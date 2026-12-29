@@ -35,9 +35,12 @@
       <div class="actions">
         <button id="cover" class="small" aria-pressed="false">Cover camera</button>
         <button id="showThis" class="small" aria-pressed="false" disabled>Show something</button>
-        <span id="actionNote"></span>
+        <button id="record" class="small" aria-pressed="false">Record</button>
+        <button id="photo" class="small">Photo</button>
+        <span id="actionNote"></span><a href="#" id="showFile" hidden>Show file</a>
       </div>
       <div class="notice" id="cameraNotice" hidden></div>
+      <div class="notice" id="connectNotice" role="status" hidden></div>
       <div class="notice" id="updateNotice" hidden>
         <span id="updateText"></span> <a href="#" id="installUpdate" hidden>Restart and update</a><a href="#" id="getUpdate" data-open="https://github.com/sanchxt/phone-cam-stream/releases/latest" hidden>Download</a> <a href="#" id="skipUpdate">Not this one</a>
       </div>
@@ -77,9 +80,36 @@
             </div>
           </div>
           <label class="row"><span>Fill the frame<small>Crop instead of black bars</small></span><input type="checkbox" id="fill" class="switch"></label>
+          <label class="row"><span>Upright picture<small>Tall 9:16, for vertical video</small></span><input type="checkbox" id="upright" class="switch"></label>
+          <p class="note" id="uprightNote" hidden>In your app, set this camera to 1080×1920. Apps that only take wide video show bars at the sides.</p>
           <label class="row"><span>Mirror</span><input type="checkbox" id="mirror" class="switch"></label>
           <label class="row"><span>Zoom<small id="zoomHint"></small></span><span class="range"><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"><output id="zoomValue"></output></span></label>
           <label class="row"><span>Sharpen</span><span class="range"><input type="range" id="sharpen" min="0" max="100" value="0"><output id="sharpenValue"></output></span></label>
+
+          <h2>Second camera</h2>
+          <label class="row"><span>Add</span><select id="second"></select></label>
+          <p class="note warn" id="secondNote" hidden></p>
+          <div id="secondBody">
+            <div id="linkBox">
+              <p class="note" id="linkState"></p>
+              <img id="linkQr" alt="QR code for the second camera">
+              <div class="buttons">
+                <button id="linkCopy" class="primary small">Copy link</button>
+                <button id="linkNew" class="small">New link</button>
+                <button id="linkEnd" class="small">End</button>
+              </div>
+            </div>
+            <label class="row"><span>Layout</span>
+              <select id="secondLayout">
+                <option value="corner">In the corner</option>
+                <option value="beside">Side by side</option>
+                <option value="solo">Only the second camera</option>
+              </select>
+            </label>
+            <label class="row" id="swapRow"><span>Swap the two</span><input type="checkbox" id="secondSwapped" class="switch"></label>
+            <div class="row"><span>Turn it</span><button id="secondRotate" class="small">0°</button></div>
+            <label class="row" id="secondSoundRow"><span>Use its microphone<small>Goes to the same place as your phone's mic</small></span><input type="checkbox" id="secondSound" class="switch"></label>
+          </div>
 
           <h2>Presets</h2>
           <p class="note" id="presetNote">Save how everything looks now, then bring it back in one click.</p>
@@ -93,9 +123,10 @@
         <div class="pane" id="backgroundPane" hidden>
           <label class="row"><span>Style</span><select id="background"></select></label>
           <label class="row" id="blurAmountRow"><span>Blur amount</span><span class="range"><input type="range" id="blurAmount" min="5" max="100" value="50"><output id="blurAmountValue"></output></span></label>
+          <div class="row" id="imageRow"><span>Picture</span><button id="chooseImage" class="small">Choose</button></div>
           <div id="backdropRows">
-            <label class="row"><span>Palette</span><select id="palette"></select></label>
-            <div class="row">
+            <label class="row" id="paletteRow"><span>Palette</span><select id="palette"></select></label>
+            <div class="row" id="colorsRow">
               <span>Colors</span>
               <span class="swatches">
                 <input type="color" id="color0" aria-label="First color">
@@ -106,6 +137,13 @@
             <label class="row" id="backdropMotionRow"><span>Motion</span><span class="range"><input type="range" id="backdropMotion" min="0" max="100" value="50"><output id="backdropMotionValue"></output></span></label>
             <label class="row" id="backdropSizeRow"><span>Size</span><span class="range"><input type="range" id="backdropSize" min="0" max="100" value="50"><output id="backdropSizeValue"></output></span></label>
             <label class="row"><span>Grain</span><span class="range"><input type="range" id="backdropGrain" min="0" max="100" value="20"><output id="backdropGrainValue"></output></span></label>
+          </div>
+
+          <h2>Name tag</h2>
+          <label class="row"><span>Show my name<small>In the bottom left corner</small></span><input type="checkbox" id="tagOn" class="switch"></label>
+          <div id="tagRows">
+            <label class="stack"><span>Name</span><input type="text" id="tagName" maxlength="40" spellcheck="false"></label>
+            <label class="stack"><span>Second line, if you want one</span><input type="text" id="tagTitle" maxlength="60" spellcheck="false"></label>
           </div>
         </div>
 
@@ -169,6 +207,10 @@
             <p class="note" id="micPick" hidden>In your video app, choose <b id="micPickName"></b> as the microphone.</p>
             <p class="note warn" id="micWarning" hidden></p>
           </div>
+
+          <h2>Recordings</h2>
+          <label class="row"><span>My voice</span><select id="recordMic"></select></label>
+          <p class="note">Automatic records your phone's mic, or this PC's when that one is off.</p>
         </div>
 
         <div class="pane" id="callPane" hidden>
@@ -198,9 +240,10 @@
 
           <h2>Show something</h2>
           <p class="note">Tap <b>Show</b> on the phone, or the button under the picture, and the phone's back camera takes over: point it at a page, a product or your desk. Blur, backdrops and colors step aside until you tap it again.</p>
+          <label class="row"><span>Easy to read<small>Paper, books, boards</small></span><select id="deskStyle"></select></label>
           <label class="row"><span>Straighten<small>For a desk seen at an angle</small></span><span class="range"><input type="range" id="straighten" min="0" max="100" value="0"><output id="straightenValue"></output></span></label>
           <div class="row"><span>Turn it</span><button id="deskRotate" class="small">0°</button></div>
-          <label class="row"><span>Keep me in the corner<small>When a webcam is your main camera</small></span><input type="checkbox" id="showCorner" class="switch"></label>
+          <label class="row"><span>Keep me in the corner<small>With a webcam or second camera on you</small></span><input type="checkbox" id="showCorner" class="switch"></label>
         </div>
 
         <div class="pane" id="appPane" hidden>
@@ -217,7 +260,7 @@
           </div>
           <label class="row"><span>Keep running in the tray</span><input type="checkbox" id="closeToTray" class="switch"></label>
           <label class="row"><span>Start with Windows</span><input type="checkbox" id="launchAtLogin" class="switch"></label>
-          <label class="row"><span>Shortcuts<small>Ctrl + Alt + Shift with C to cover the camera, S to show something, 1 to 9 for presets</small></span><input type="checkbox" id="hotkeys" class="switch"></label>
+          <label class="row"><span>Shortcuts<small>Ctrl + Alt + Shift with C to cover the camera, S to show something, R to record, P for a photo, 1 to 9 for presets</small></span><input type="checkbox" id="hotkeys" class="switch"></label>
           <p class="note warn" id="hotkeyNote" hidden></p>
           <label class="row"><span>Get updates<small>Downloads them from GitHub. You choose when to install</small></span><input type="checkbox" id="checkUpdates" class="switch"></label>
           <div class="row">
@@ -237,6 +280,7 @@
   </div>
 
   <audio id="phoneAudioTap" muted></audio>
+  <audio id="secondAudioTap" muted></audio>
   <div id="toast" hidden></div>
   <script type="module" src="renderer.js"></script>
 </body>

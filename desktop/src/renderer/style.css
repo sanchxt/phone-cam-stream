@@ -717,6 +717,21 @@ button.icon svg {
   color: var(--panel);
 }
 
+#linkQr {
+  display: block;
+  width: 148px;
+  height: 148px;
+  margin: 8px 0 10px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+#linkBox {
+  margin-bottom: 8px;
+}
+
 .covered #preview,
 .covered #processed {
   opacity: 0.25;

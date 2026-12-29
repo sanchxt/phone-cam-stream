@@ -11,8 +11,7 @@
   <meta name="description" content="Use your phone's browser as a webcam on Windows. No phone app, no watermark.">
   <title>Phone Cam Stream</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,6 +23,7 @@
     <div class="screen-body">
       <img src="icon.svg" alt="" class="logo">
       <h1>Your phone is the webcam</h1>
+      <p class="error" id="lost" hidden>This shortcut doesn't know your PC yet. Scan the code in the desktop app again, then add the page it opens to your home screen.</p>
       <p class="lead">Phone Cam Stream sends this phone's camera to your Windows PC, where it shows up as a normal webcam. No phone app, no watermark.</p>
       <ol class="steps">
         <li><span>1</span><p>Install the desktop app on your PC</p></li>
@@ -41,13 +41,22 @@
   <main id="start" class="screen" hidden>
     <div class="screen-body">
       <img src="icon.svg" alt="" class="logo">
-      <h1>Ready when you are</h1>
-      <p class="lead">Keep this page open and on screen while you use the camera. Plug the phone in for long sessions.</p>
+      <h1 id="startTitle">Ready when you are</h1>
+      <p class="lead" id="startLead">Keep this page open and on screen while you use the camera. Plug the phone in for long sessions.</p>
       <p class="error" id="startError" hidden></p>
     </div>
     <div class="screen-actions">
       <button class="button primary" id="begin">Start camera</button>
-      <p class="quiet">You'll be asked for camera and motion access. Motion lets the picture turn with the phone.</p>
+      <button class="button" id="beginSound">Use only the microphone</button>
+      <p class="quiet" id="startNote">You'll be asked for camera and motion access. Motion lets the picture turn with the phone.</p>
+    </div>
+  </main>
+
+  <main id="over" class="screen" hidden>
+    <div class="screen-body">
+      <img src="icon.svg" alt="" class="logo">
+      <h1 id="overTitle"></h1>
+      <p class="lead" id="overLead"></p>
     </div>
   </main>
 
@@ -59,6 +68,16 @@
         <svg viewBox="0 0 24 24"><path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><path class="leave" d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>
       </button>
     </header>
+
+    <div id="soundOnly" hidden>
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
+      <p>Microphone only<br><span>The camera is off</span></p>
+    </div>
+
+    <div id="help" role="status" hidden>
+      <p id="helpText"></p>
+      <button class="text-button" id="hideHelp">Hide</button>
+    </div>
 
     <nav id="bar">
       <button class="tool" id="flip" aria-label="Switch camera">
@@ -81,6 +100,10 @@
         <svg viewBox="0 0 24 24"><path d="M10 5.7A9.6 9.6 0 0 1 12 5.5c5.5 0 9 6.5 9 6.5a16 16 0 0 1-2.6 3.3M6.6 7.4A15.7 15.7 0 0 0 3 12s3.5 6.5 9 6.5a9 9 0 0 0 4.2-1.1"/><path d="M4 4l16 16"/></svg>
         <span>Cover</span>
       </button>
+      <button class="tool" id="pause" aria-label="Pause my camera and microphone" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>
+        <span>Pause</span>
+      </button>
       <button class="tool" id="turn" aria-label="Rotate picture">
         <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.9-6.2"/><path d="M20 4v4.5h-4.5"/></svg>
         <span id="turnLabel">Auto</span>
@@ -92,6 +115,10 @@
       <button class="tool" id="dimButton" aria-label="Dim the screen">
         <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
         <span>Dim</span>
+      </button>
+      <button class="tool" id="leave" aria-label="Leave" hidden>
+        <svg viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/></svg>
+        <span>Leave</span>
       </button>
     </nav>
 
@@ -126,6 +153,7 @@
         <label class="row"><span>Camera</span><select id="camera"></select></label>
         <label class="row" id="zoomRow" hidden><span>Zoom</span><input type="range" id="zoom"></label>
         <label class="row" id="torchRow" hidden><span>Light</span><input type="checkbox" id="torch" class="switch"></label>
+        <label class="row" id="glowRow" hidden><span>Light my face<small>Turns the screen white. Works best with its brightness up</small></span><input type="checkbox" id="glow" class="switch"></label>
         <label class="row"><span>Rotation</span>
           <select id="rotation">
             <option value="auto">Follow the phone</option>

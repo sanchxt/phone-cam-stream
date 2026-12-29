@@ -3,6 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHmac } = require('node:crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT || 8787);
@@ -12,6 +13,11 @@ const MAX_ROOMS = Number(process.env.MAX_ROOMS || 5000);
 const ICE_SERVERS = process.env.ICE_SERVERS
   ? JSON.parse(process.env.ICE_SERVERS)
   : [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+
+// An optional relay (TURN server) for networks that block direct connections. It shares TURN_SECRET with this server.
+const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((url) => url.trim()).filter(Boolean);
+const TURN_SECRET = process.env.TURN_SECRET || '';
+const TURN_SECONDS = 24 * 3600;
 
 const ROOM_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 const ROLES = ['desktop', 'phone'];
@@ -56,6 +62,15 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// Relaying costs bandwidth, so its passwords are short-lived and only go to devices that have joined a room, never into
+// the public config.json.
+function iceServers() {
+  if (!TURN_URLS.length || !TURN_SECRET) return ICE_SERVERS;
+  const username = `${Math.floor(Date.now() / 1000) + TURN_SECONDS}:pcs`;
+  const credential = createHmac('sha1', TURN_SECRET).update(username).digest('base64');
+  return [...ICE_SERVERS, { urls: TURN_URLS, username, credential }];
+}
+
 const rooms = new Map();
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
@@ -82,16 +97,23 @@ function join(socket, message) {
   if (!rooms.has(id) && rooms.size >= MAX_ROOMS) return socket.close(4003, 'server full');
 
   const room = rooms.get(id) || {};
+  const key = typeof message.key === 'string' ? message.key.slice(0, 64) : '';
+  // A guest link is for the first phone that opens it. That phone may come back, say after a reload, but no other can.
+  if (role === 'phone' && room.once && room.guest !== undefined && room.guest !== key) return socket.close(4005, 'link used');
+
   rooms.set(id, room);
   const previous = room[role];
   socket.room = id;
   socket.role = role;
+  socket.key = key;
   room[role] = socket;
+  if (role === 'desktop') room.once = message.once === true;
+  if (room.once && room.phone) room.guest ??= room.phone.key;
   if (previous) previous.close(4001, 'replaced');
 
   const peer = other(socket);
-  post(socket, { type: 'joined', peer: Boolean(peer) });
-  post(peer, { type: 'peer', present: true });
+  post(socket, { type: 'joined', peer: Boolean(peer), iceServers: iceServers() });
+  post(peer, { type: 'peer', present: true, iceServers: iceServers() });
 }
 
 wss.on('connection', (socket) => {
@@ -109,6 +131,8 @@ wss.on('connection', (socket) => {
       return socket.close(4000, 'bad message');
     }
     if (!socket.room) return message.type === 'join' ? join(socket, message) : socket.close(4000, 'join first');
+    // The PC is done with a guest: their page is told so, and the link stops working.
+    if (message.type === 'end' && socket.role === 'desktop') return other(socket)?.close(4006, 'ended');
     if (message.type === 'signal') post(other(socket), { type: 'signal', data: message.data });
   });
   socket.on('close', () => {

@@ -4,7 +4,7 @@ using namespace std::chrono;
 
 namespace
 {
-	const UINT32 kSizes[][2] = { {1920, 1080}, {1280, 720}, {3840, 2160}, {2560, 1440}, {960, 540}, {640, 360} };
+	const UINT32 kSizes[][2] = { {1920, 1080}, {1280, 720}, {3840, 2160}, {2560, 1440}, {960, 540}, {640, 360}, {1080, 1920}, {720, 1280} };
 	const UINT32 kRates[] = { 30, 60 };
 
 	HRESULT CreateType(UINT32 width, UINT32 height, UINT32 fps, IMFMediaType** out)

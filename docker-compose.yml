@@ -5,3 +5,43 @@ services:
     restart: unless-stopped
     ports:
       - '127.0.0.1:8787:8787'
+    environment:
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+
+  # Optional relay for phones whose network blocks direct connections, which guests elsewhere run into most.
+  # Put TURN_SECRET, TURN_HOST and TURN_URLS in a .env file beside this one, open the ports below in the firewall, then:
+  #   docker compose --profile relay up -d --build
+  # Relayed video passes through this machine and counts towards its traffic twice, in and out.
+  relay:
+    profiles: [relay]
+    image: coturn/coturn:4.6-alpine
+    container_name: phone-cam-relay
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49260
+      - --realm=${TURN_HOST:-localhost}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:-}
+      - --fingerprint
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      # The relay must not become a way into this machine or its private network.
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # Bytes a second for one connection (about 4 Mbps), and how many connections at once in all.
+      - --max-bps=500000
+      - --total-quota=100

@@ -3,6 +3,7 @@ desktop/dist/
 vcam/out/
 .dev/
 *.log
+.env
 .DS_Store
 Thumbs.db
 CLAUDE.md

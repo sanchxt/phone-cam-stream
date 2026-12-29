@@ -455,6 +455,101 @@ h1 {
   font-weight: 500;
 }
 
+#pause[aria-pressed='true'] {
+  background: rgba(236, 235, 231, 0.16);
+}
+
+/* What is probably wrong when it does not connect. Sits above the controls. */
+#help {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 92px);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(420px, calc(100% - 24px));
+  margin: 0 auto;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  color: var(--on-glass);
+  font-size: 14px;
+}
+
+#help p {
+  margin: 0;
+}
+
+#help .text-button {
+  padding: 10px 0 10px 8px;
+  font-size: 14px;
+}
+
+/* ---------- microphone only ---------- */
+
+#soundOnly {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #141312;
+  color: var(--on-glass);
+  font-weight: 600;
+  text-align: center;
+}
+
+#soundOnly svg {
+  width: 56px;
+  height: 56px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+#soundOnly p {
+  margin: 0;
+}
+
+#soundOnly span {
+  color: var(--on-glass-muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.sound-only #flip,
+.sound-only #turn,
+.sound-only #show,
+.sound-only #cover,
+.sound-only #openSettings,
+.sound-only #stats {
+  display: none;
+}
+
+/* ---------- the screen as a light ---------- */
+
+.glowing {
+  background: #fff;
+}
+
+.glowing #preview {
+  inset: 50% auto auto 50%;
+  width: auto;
+  height: 34%;
+  max-width: 46%;
+  border-radius: 14px;
+  transform: translate(-50%, -50%) scaleX(-1);
+}
+
 /* ---------- quality sheet ---------- */
 
 #scrim {
@@ -655,6 +750,11 @@ input[type='range'] {
 }
 
 @media (orientation: landscape) and (max-height: 520px) {
+  #help {
+    right: 96px;
+    bottom: calc(env(safe-area-inset-bottom) + 14px);
+  }
+
   #hud {
     right: calc(env(safe-area-inset-right) + 96px);
   }

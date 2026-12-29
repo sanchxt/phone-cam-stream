@@ -5,10 +5,11 @@ const net = require('node:net');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const PIPE = '\\\\.\\pipe\\PhoneCamStream.Frames';
+const PIPE = process.env.PCS_PIPE || '\\\\.\\pipe\\PhoneCamStream.Frames';
 const MAGIC = 0x46534350;
 const readers = new Set();
 let readerListener = null;
+let recording = null;
 
 // The virtual camera inside Windows' camera service connects here to pull frames.
 const pipe = net.createServer((socket) => {
@@ -49,6 +50,24 @@ contextBridge.exposeInMainWorld('api', {
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.send('update:install'),
   open: (url) => ipcRenderer.send('open', url),
+  recording: {
+    async open(extension) {
+      const file = await ipcRenderer.invoke('video:new', extension);
+      recording = { file, handle: await fs.open(file, 'wx') };
+    },
+    write: (bytes) => recording.handle.write(bytes),
+    async close() {
+      const { file, handle } = recording;
+      recording = null;
+      await handle.close();
+      return file;
+    },
+  },
+  savePhoto: (bytes) => ipcRenderer.invoke('photo:save', bytes),
+  showFile: () => ipcRenderer.send('file:show'),
+  chooseBackdrop: () => ipcRenderer.invoke('backdrop:choose'),
+  keepBackdrop: (bytes) => ipcRenderer.invoke('backdrop:keep', bytes),
+  backdropImage: () => ipcRenderer.invoke('backdrop:get'),
   finderFiles: async () => ({
     code: await fs.readFile(path.join(__dirname, '..', 'node_modules', '@mediapipe', 'tasks-vision', 'wasm', 'vision_wasm_internal.wasm')),
     model: await fs.readFile(path.join(__dirname, 'renderer', 'models', 'selfie_segmenter.tflite')),

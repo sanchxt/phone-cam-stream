@@ -1,13 +1,15 @@
-import { BACKDROPS, createPicture } from './picture.js';
+import { answerOffer, newRoom, openLink } from './link.js';
+import { BACKDROPS, STYLES, createPicture } from './picture.js';
+import { createRecorder, photograph } from './recorder.js';
 
 const api = window.api;
 const settings = api.settings();
 const $ = (id) => document.getElementById(id);
 const picture = createPicture($('processed'), () => finderFailed());
+const recorder = createRecorder(api.recording);
 
 const FORMAT_NV12 = 0;
 const FORMAT_I420 = 1;
-const ORIENTATION_EXTENSION = 'urn:3gpp:video-orientation';
 const CALL_MBPS = 5;
 const OWN_CAMERA = /^phone cam stream/i;
 const WIDE = 16 / 9;
@@ -15,9 +17,11 @@ const WIDE = 16 / 9;
 const HOLD_MS = 15000;
 const CABLE_PATTERN = /cable in(put)?\b|voicemeeter/i;
 const PRESET_KEYS = [
-  ...['source', 'fill', 'mirror', 'rotate', 'zoom', 'panX', 'panY', 'autoFrame', 'sharpen', 'background', 'blurAmount', 'look'],
+  ...['source', 'fill', 'upright', 'secondLayout', 'mirror', 'rotate', 'zoom', 'panX', 'panY', 'autoFrame', 'sharpen', 'background', 'blurAmount', 'look'],
   ...['backdropColors', 'backdropMotion', 'backdropSize', 'backdropGrain', 'brightness', 'contrast', 'saturation', 'warmth', 'tint'],
 ];
+const NO_VIDEO =
+  'Your phone was found, but its video cannot get through. Put the phone and this PC on the same Wi-Fi, not a guest network, and turn off any VPN on both.';
 const COLOR = ['brightness', 'contrast', 'saturation', 'warmth', 'tint'];
 // Starting points for a backdrop's colors, each running from its ground color to its accent.
 const PALETTES = {
@@ -70,14 +74,24 @@ let phoneVideo = null;
 let phoneShowing = false;
 let showing = false;
 let covered = false;
-let webcam = null;
-let webcamOpening = null;
-let webcamTriedAt = 0;
+// The webcams in use: as the main camera, and as the second one.
+const cams = {
+  first: { open: null, opening: null, triedAt: 0, note: 'sourceNote' },
+  second: { open: null, opening: null, triedAt: 0, note: 'secondNote' },
+};
+// The second camera's connection, when it is a phone. A guest's has once set.
+let link = null;
+let linkRoute = null;
+let phoneCamera = true;
+let photoWanted = false;
+let stuckAt = '';
+let stuckTimer = 0;
+let tag = { key: '', canvas: null };
 let liveTrack = null;
 let lastSentAt = 0;
 let readers = 0;
 let phoneStatus = ['Starting', ''];
-const corner = Object.assign(document.createElement('video'), { muted: true, autoplay: true, playsInline: true });
+const insetView = Object.assign(document.createElement('video'), { muted: true, autoplay: true, playsInline: true });
 const cards = {};
 // Called after a preset changes the settings behind the controls' backs.
 const refreshers = [];
@@ -101,14 +115,26 @@ function setStatus(text, state) {
 
 // With a webcam as the camera, the phone's connection is only a side note.
 function showStatus() {
-  const [text, state] = settings.source === 'phone' || phoneActive() ? phoneStatus : webcam ? ['Live from your webcam', 'live'] : ['Waiting for your webcam', ''];
+  const known = phoneStatus[1] === 'live' && !phoneCamera ? ['Phone microphone only', 'live'] : phoneStatus;
+  const [text, state] = settings.source === 'phone' || phoneActive() ? known : cams.first.open ? ['Live from your webcam', 'live'] : ['Waiting for your webcam', ''];
   $('status').textContent = text;
   $('dot').className = `dot ${state || ''}`;
 }
 
-function newRoom() {
-  const bytes = crypto.getRandomValues(new Uint8Array(18));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
+// Says what is probably wrong once a step has taken too long. Retrying a step does not start its clock again.
+function waitingFor(step) {
+  if (step === stuckAt) return;
+  stuckAt = step;
+  clearTimeout(stuckTimer);
+  $('connectNotice').hidden = true;
+  if (!step || (step === 'server' && settings.source !== 'phone')) return;
+  stuckTimer = setTimeout(() => {
+    $('connectNotice').textContent =
+      step === 'server'
+        ? 'The pairing server cannot be reached. Check your internet connection, and that a firewall or VPN is not blocking this app.'
+        : NO_VIDEO;
+    $('connectNotice').hidden = false;
+  }, 10000);
 }
 
 function serverBase() {
@@ -125,46 +151,134 @@ async function showPairing() {
 
 // ---------- frames to the virtual camera ----------
 
-// Whether the picture comes from the phone right now, and whether that is its back camera showing something.
-function phoneActive() {
-  return settings.source === 'phone' || (showing && phoneShowing && Boolean(phoneVideo));
-}
-
+// Whether the main phone's back camera is showing something.
 function deskView() {
   return showing && phoneShowing && Boolean(phoneVideo);
 }
 
+function firstTrack() {
+  return settings.source === 'phone' ? (phoneCamera ? phoneVideo : null) : cams.first.open?.track || null;
+}
+
+function secondTrack() {
+  return link ? link.video : cams.second.open?.track || null;
+}
+
+// Whether the second camera has the main place.
+function secondMain() {
+  return !deskView() && Boolean(secondTrack()) && (settings.secondLayout === 'solo' || settings.secondSwapped);
+}
+
+// The camera that is added to the main one, in the corner or alongside.
+function insetTrack() {
+  if (deskView()) return settings.showCorner ? (settings.source === 'phone' ? secondTrack() : firstTrack()) : null;
+  if (settings.secondLayout === 'solo' || !secondTrack()) return null;
+  return secondMain() ? firstTrack() : secondTrack();
+}
+
+// Side by side, each camera gets half of the longer way.
+function beside() {
+  if (deskView() || settings.secondLayout !== 'beside' || !insetTrack()) return '';
+  return settings.upright ? 'below' : 'right';
+}
+
+// Whether the picture comes from the main phone right now.
+function phoneActive() {
+  return deskView() || (settings.source === 'phone' && !secondMain());
+}
+
+// Another phone's picture is shown as it is: the effects are set up for the main camera.
+function plainView() {
+  return deskView() || (secondMain() && Boolean(link));
+}
+
+function firstTurns() {
+  return ((settings.source === 'phone' ? phoneTurns : 0) + settings.rotate) & 3;
+}
+
+function secondTurns() {
+  return ((link?.turns || 0) + settings.secondRotate) & 3;
+}
+
 function turns() {
-  const chosen = deskView() ? settings.deskRotate + (settings.source === 'phone' ? settings.rotate : 0) : settings.rotate;
-  return ((phoneActive() ? phoneTurns : 0) + chosen) & 3;
+  if (deskView()) return (phoneTurns + settings.deskRotate + (settings.source === 'phone' ? settings.rotate : 0)) & 3;
+  return secondMain() ? secondTurns() : firstTurns();
 }
 
 function mirrored() {
-  return settings.mirror && !deskView();
+  return settings.mirror && !plainView();
 }
 
 function following() {
-  return settings.autoFrame && finderReady && !deskView();
+  return settings.autoFrame && finderReady && !plainView();
 }
 
 function lensZoom() {
   return phoneActive() ? phoneZoom : null;
 }
 
+// An upright picture is cropped to its own shape here, so the virtual camera must not crop it to a wide one again.
 function frameFlags() {
-  return (mirrored() ? 1 : 0) | (settings.fill ? 2 : 0) | (turns() << 2);
+  return (mirrored() ? 1 : 0) | (settings.fill && !settings.upright ? 2 : 0) | (turns() << 2);
 }
 
-// Filling the frame crops an upright picture here rather than in the virtual camera, so the crop can be moved.
+// Filling the frame crops the picture here rather than in the virtual camera, so the crop can be moved.
 function cropBase() {
-  const wanted = turns() % 2 ? 1 / WIDE : WIDE;
-  if (!settings.fill || !sourceShape || Math.abs(sourceShape / wanted - 1) < 0.01) return [1, 1];
+  const side = beside();
+  if ((!settings.fill && !side) || !sourceShape) return [1, 1];
+  const frame = settings.upright ? 1 / WIDE : WIDE;
+  const seen = side === 'right' ? frame / 2 : side === 'below' ? frame * 2 : frame;
+  const wanted = turns() % 2 ? 1 / seen : seen;
+  if (Math.abs(sourceShape / wanted - 1) < 0.01) return [1, 1];
   return sourceShape > wanted ? [wanted / sourceShape, 1] : [1, sourceShape / wanted];
 }
 
 function visibleShare() {
-  const zoom = lensZoom() || deskView() ? 1 : settings.zoom;
+  const zoom = lensZoom() || plainView() ? 1 : settings.zoom;
   return cropBase().map((share) => share / zoom);
+}
+
+// The finished picture's width over its height, as it is seen.
+function frameShape() {
+  const base = cropBase();
+  const shape = (sourceShape * base[0]) / base[1];
+  const side = beside();
+  return (turns() % 2 ? 1 / shape : shape) * (side === 'right' ? 2 : side === 'below' ? 0.5 : 1);
+}
+
+// The name tag as a see-through picture of the whole frame, drawn again only when it changes.
+function nameTag() {
+  const [name, title] = [settings.tagName.trim(), settings.tagTitle.trim()];
+  if (!settings.tagOn || !name || !sourceShape || deskView() || secondMain()) return null;
+  const shape = frameShape();
+  const key = [name, title, shape.toFixed(2), beside()].join('\n');
+  if (key === tag.key) return tag.canvas;
+  const canvas = shape >= 1 ? new OffscreenCanvas(1920, Math.round(1920 / shape)) : new OffscreenCanvas(1080, Math.round(1080 / shape));
+  const context = canvas.getContext('2d');
+  const unit = Math.min(canvas.width, canvas.height) / 100;
+  // Side by side, the name stays in this camera's half.
+  const width = beside() === 'right' ? canvas.width / 2 : canvas.width;
+  const bottom = beside() === 'below' ? canvas.height / 2 : canvas.height;
+  const fonts = [`600 ${4.2 * unit}px "Segoe UI Variable Display", "Segoe UI", sans-serif`, `${2.9 * unit}px "Segoe UI Variable Text", "Segoe UI", sans-serif`];
+  const most = width - 14 * unit;
+  context.font = fonts[0];
+  const first = Math.min(most, context.measureText(name).width);
+  context.font = fonts[1];
+  const second = title ? Math.min(most, context.measureText(title).width) : 0;
+  const high = (title ? 11.6 : 7.8) * unit;
+  const top = bottom - high - 4 * unit;
+  context.fillStyle = 'rgba(20, 19, 18, 0.78)';
+  context.beginPath();
+  context.roundRect(4 * unit, top, Math.max(first, second) + 5 * unit, high, 1.4 * unit);
+  context.fill();
+  context.font = fonts[0];
+  context.fillStyle = '#ecebe7';
+  context.fillText(name, 6.5 * unit, top + 5.4 * unit, most);
+  context.font = fonts[1];
+  context.fillStyle = '#b8b5af';
+  context.fillText(title, 6.5 * unit, top + 9.5 * unit, most);
+  tag = { key, canvas };
+  return canvas;
 }
 
 // How far the cropped view can sit from the middle, as a share of the picture. Nothing until something is cropped.
@@ -174,15 +288,20 @@ function panReach() {
 
 function pictureOptions() {
   const reach = panReach();
-  const place = { base: cropBase(), pan: [settings.panX * reach[0], settings.panY * reach[1]], turns: turns() };
-  // Things held up to the camera are shown as they are.
-  if (deskView()) {
+  const added = insetTrack();
+  const place = {
+    ...{ base: cropBase(), pan: [settings.panX * reach[0], settings.panY * reach[1]], turns: turns(), mirror: mirrored(), tag: nameTag() },
+    inset: added && { video: insetView, turns: added === secondTrack() ? secondTurns() : firstTurns(), beside: beside() },
+  };
+  // Things held up to the camera are shown as they are, or made easy to read. A guest is a person, not a page.
+  if (plainView()) {
+    const page = !(secondMain() && link.once);
     return {
       ...place,
       zoom: 1,
-      keystone: (settings.straighten / 100) * 1.5,
-      inset: settings.source !== 'phone' && settings.showCorner && webcam ? corner : null,
-      ...{ sharpen: settings.sharpen / 100, blur: 0, backdrop: null, look: 'none' },
+      keystone: page ? (settings.straighten / 100) * 1.5 : 0,
+      style: page ? settings.deskStyle : '',
+      ...{ sharpen: page ? settings.sharpen / 100 : 0, blur: 0, backdrop: null, look: 'none' },
       ...{ brightness: 0, contrast: 0, saturation: 0, warmth: 0, tint: 0 },
     };
   }
@@ -215,8 +334,8 @@ function pictureOptions() {
 function showPicture() {
   const options = pictureOptions();
   const graded = settings.look !== 'none' || COLOR.some((key) => settings[key] !== 0);
-  const placed = options.follow || options.keystone > 0 || options.inset || options.base.some((share) => share < 1);
-  effects = !effectsBroken && (placed || options.zoom > 1 || options.sharpen > 0 || options.blur > 0 || options.backdrop || (graded && !deskView()));
+  const placed = options.follow || options.keystone > 0 || options.style || options.tag || options.inset || options.base.some((share) => share < 1);
+  effects = !effectsBroken && (placed || options.zoom > 1 || options.sharpen > 0 || options.blur > 0 || options.backdrop || (graded && !plainView()));
   $('preview').hidden = effects;
   $('processed').hidden = !effects;
   $('resetColor').hidden = !graded;
@@ -232,8 +351,8 @@ function showPicture() {
 // The preview takes the shape of what is sent, which filling the frame changes.
 function showShape() {
   if (!sourceShape) return;
-  const base = effects ? cropBase() : [1, 1];
-  $('viewer').style.setProperty('--ratio', (sourceShape * base[0]) / base[1]);
+  const shape = frameShape();
+  $('viewer').style.setProperty('--ratio', !effects ? sourceShape : turns() % 2 ? 1 / shape : shape);
 }
 
 // A crop or digital zoom shows part of the picture, and dragging the preview chooses which part.
@@ -275,7 +394,7 @@ function showZoom() {
   const slider = $('zoom');
   const lens = lensZoom();
   const range = lens || { min: 1, max: 4, step: 0.05, value: settings.zoom };
-  slider.disabled = !lens && (following() || deskView());
+  slider.disabled = !lens && (following() || plainView());
   Object.assign(slider, { min: range.min, max: range.max, step: range.step, value: range.value });
   // Some cameras count zoom from 100 rather than 1.
   const times = range.min >= 10 ? range.value / range.min : range.value;
@@ -317,6 +436,8 @@ async function showBackground() {
   const backdrop = BACKDROPS[settings.background];
   $('blurAmountRow').hidden = settings.background !== 'blur';
   $('backdropRows').hidden = !backdrop;
+  $('imageRow').hidden = settings.background !== 'image';
+  $('paletteRow').hidden = $('colorsRow').hidden = !backdrop?.colors;
   $('backdropMotionRow').hidden = $('backdropSizeRow').hidden = Boolean(backdrop?.still);
   settings.backdropColors.forEach((color, index) => {
     $(`color${index}`).value = color;
@@ -353,7 +474,8 @@ function effectsFailed() {
 
 function showOverlay() {
   const live = performance.now() - lastFrameAt < 1500;
-  const needed = settings.source === 'phone' && !live;
+  const soundOnly = !phoneCamera && pc?.connectionState === 'connected';
+  const needed = settings.source === 'phone' && !live && !soundOnly && !secondMain();
   $('empty').hidden = !needed && !pairingOpen;
   $('showPairing').textContent = pairingOpen ? 'Hide QR code' : 'Show QR code';
   $('showPairing').disabled = needed;
@@ -413,7 +535,7 @@ function sendPlaceholder() {
     if (lastSentAt && now - lastSentAt < HOLD_MS) return true;
   }
   if (!api.frames.wanted()) return false;
-  const waiting = settings.source === 'phone' ? 'Waiting for the phone to connect' : 'Waiting for the camera';
+  const waiting = settings.source !== 'phone' ? 'Waiting for the camera' : phoneCamera ? 'Waiting for the phone to connect' : 'The phone is sending sound only';
   const { width, height, bytes } = covered ? card('Be right back', '') : card('Phone Cam Stream', waiting);
   api.frames.send({ flags: 0, format: FORMAT_NV12, width, height }, bytes);
   return true;
@@ -425,6 +547,7 @@ function setCover(on) {
   lastSentAt = 0;
   // A frame may still be on its way out, so keep trying for a moment rather than wait for the next regular turn.
   if (on) for (const delay of [0, 20, 50, 100, 200]) setTimeout(() => covered && sendPlaceholder(), delay);
+  if (on) recorder.cover();
   api.covered(on);
   sendRemote();
   showActions();
@@ -447,10 +570,22 @@ function remoteReady() {
   return pc?.connectionState === 'connected' && Boolean(callTransceiver);
 }
 
+// Nobody sees the picture: no app has the camera open, nothing is recorded and this window is out of sight.
+function idle() {
+  return !readers && !windowVisible && !recorder.active();
+}
+
+// Tells the phones what is going on here. They rest while idle, and a second phone also learns whether others see it.
 function sendRemote() {
+  link?.tell();
   if (!session) return;
   const watching = settings.source === 'phone' || showing;
-  signal({ kind: 'control', session, call: Boolean(call), cover: covered, show: showing, watching });
+  signal({ kind: 'control', session, call: Boolean(call), cover: covered, show: showing, watching, idle: idle() });
+}
+
+function secondOnAir() {
+  const track = secondTrack();
+  return Boolean(track) && !covered && (readers > 0 || recorder.active()) && (track === liveTrack || track === insetTrack());
 }
 
 function showActions() {
@@ -460,20 +595,31 @@ function showActions() {
   $('showThis').setAttribute('aria-pressed', String(showing));
   $('showThis').textContent = showing ? 'Stop showing' : 'Show something';
   $('showThis').disabled = !showing && !remoteReady();
+  const recording = recorder.active();
+  const seconds = recorder.seconds();
+  $('record').setAttribute('aria-pressed', String(recording));
+  setText('record', recording ? `Stop ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : 'Record');
   setText('actionNote', covered ? 'Others see a “Be right back” card.' : showing && !phoneShowing ? 'Switching to the back camera…' : '');
 }
 
 function runAction(action) {
   if (action === 'cover') setCover(!covered);
   else if (action === 'show') setShow(!showing);
+  else if (action === 'record') toggleRecording();
+  else if (action === 'photo') takePhoto();
   else if (action.startsWith('preset')) applyPreset(settings.presets[Number(action.slice(6)) - 1]);
 }
 
 // ---------- which camera ----------
 
-// Points the pipeline at the phone or the webcam, whichever is in charge.
+// Points the pipeline at whichever camera has the main place, and the added picture at the other one.
 function applySource() {
-  const track = phoneActive() ? phoneVideo : webcam?.track || null;
+  const track = deskView() ? phoneVideo : secondMain() ? secondTrack() : firstTrack();
+  const added = insetTrack();
+  if (added !== (insetView.srcObject?.getVideoTracks()[0] || null)) {
+    insetView.srcObject = added && new MediaStream([added]);
+    if (added) insetView.play().catch(() => {});
+  }
   if (track !== liveTrack) {
     liveTrack = track;
     if (track) startVideo(track).catch((error) => console.error(error));
@@ -488,68 +634,233 @@ function applySource() {
   showPicture();
   showActions();
   showOverlay();
+  showSecond();
+  link?.tell();
 }
 
-function closeWebcam() {
-  if (!webcam) return;
-  webcam.track.onended = null;
-  webcam.track.stop();
-  corner.srcObject = null;
-  webcam = null;
+function closeWebcam(slot) {
+  if (!slot.open) return;
+  slot.open.track.onended = null;
+  slot.open.track.stop();
+  slot.open = null;
 }
 
-// Opens the chosen webcam while someone can see it, here or in another app, and lets go of it otherwise.
-async function syncWebcam() {
-  const id = settings.source === 'phone' ? '' : settings.source;
-  const needed = Boolean(id) && (windowVisible || readers > 0);
-  if (webcam && (webcam.id !== id || !needed)) closeWebcam();
-  if (!id) $('sourceNote').hidden = true;
-  if (!needed || webcam || webcamOpening === id) return applySource();
+// The webcam a slot should hold, or nothing. One webcam cannot be both cameras.
+function wantedWebcam(slot) {
+  if (slot === cams.first) return settings.source === 'phone' ? '' : settings.source;
+  return ['phone', 'guest', settings.source].includes(settings.second) ? '' : settings.second;
+}
 
-  webcamOpening = id;
-  webcamTriedAt = performance.now();
+function syncWebcams() {
+  for (const slot of Object.values(cams)) syncWebcam(slot).catch((error) => console.error(error));
+}
+
+// Opens a slot's webcam while someone can see it, here or in another app, and lets go of it otherwise.
+async function syncWebcam(slot) {
+  const id = wantedWebcam(slot);
+  const needed = Boolean(id) && !idle();
+  if (slot.open && (slot.open.id !== id || !needed)) closeWebcam(slot);
+  if (!id) $(slot.note).hidden = true;
+  if (!needed || slot.open || slot.opening === id) return applySource();
+
+  slot.opening = id;
+  slot.triedAt = performance.now();
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { deviceId: { exact: id }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
     });
   } catch (error) {
-    if (settings.source === id) {
-      $('sourceNote').textContent =
+    if (wantedWebcam(slot) === id) {
+      $(slot.note).textContent =
         error.name === 'NotReadableError' ? 'Another app is using this webcam. Close it there; it is tried again every few seconds.' : 'This webcam is not connected.';
-      $('sourceNote').hidden = false;
+      $(slot.note).hidden = false;
     }
   }
-  webcamOpening = null;
-  if (settings.source !== id || webcam) {
+  slot.opening = null;
+  if (wantedWebcam(slot) !== id || slot.open) {
     stream?.getTracks().forEach((track) => track.stop());
-    return syncWebcam();
+    return syncWebcam(slot);
   }
   if (stream) {
     const track = stream.getVideoTracks()[0];
-    webcam = { id, track };
+    slot.open = { id, track };
     track.onended = () => {
-      closeWebcam();
+      closeWebcam(slot);
       applySource();
     };
-    corner.srcObject = stream;
-    corner.play().catch(() => {});
-    $('sourceNote').hidden = true;
+    $(slot.note).hidden = true;
   }
   applySource();
 }
 
 async function listWebcams() {
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'videoinput' && device.label && !OWN_CAMERA.test(device.label));
-  const fixed = [['phone', 'Phone']];
-  if (settings.source !== 'phone' && !devices.some((device) => device.deviceId === settings.source)) fixed.push([settings.source, 'Webcam (not connected)']);
-  fillSelect($('source'), fixed, devices, settings.source);
+  const missing = (id) => (id && !devices.some((device) => device.deviceId === id) ? [[id, 'Webcam (not connected)']] : []);
+  fillSelect($('source'), [['phone', 'Phone'], ...missing(settings.source === 'phone' ? '' : settings.source)], devices, settings.source);
+  const phones = [['', 'None'], ['phone', 'Another phone of mine'], ['guest', "A guest's phone"]];
+  const others = devices.filter((device) => device.deviceId !== settings.source);
+  fillSelect($('second'), [...phones, ...missing(['phone', 'guest', settings.source].includes(settings.second) ? '' : settings.second)], others, settings.second);
 }
 
 function chooseSource() {
   sendRemote();
   showOverlay();
-  syncWebcam().catch((error) => console.error(error));
+  syncWebcams();
+}
+
+// ---------- the second camera ----------
+
+function linkAddress() {
+  return `${serverBase()}/${link.once ? '?guest' : ''}#${link.room}`;
+}
+
+// Opens the connection the second camera needs. A guest gets a new room each time, never the one the main phone uses.
+async function openSecond() {
+  link?.close();
+  link = null;
+  if (['phone', 'guest'].includes(settings.second)) {
+    const once = settings.second === 'guest';
+    if (!once && !settings.secondRoom) save({ secondRoom: newRoom() });
+    link = openLink({
+      base: serverBase(),
+      room: once ? newRoom() : settings.secondRoom,
+      once,
+      onChange: secondChanged,
+      control: () => ({ watching: true, idle: idle(), air: secondOnAir() }),
+    });
+    const address = linkAddress();
+    api.qr(address).then((image) => link && linkAddress() === address && ($('linkQr').src = image));
+  }
+  secondChanged();
+  syncWebcams();
+}
+
+function secondChanged() {
+  applySource();
+  buildLinkAudio();
+}
+
+function buildLinkAudio() {
+  const output = chosenOutput('phoneAudioOut');
+  const track = settings.secondSound && link?.mic ? link.audio : null;
+  const wanted = track && output ? track.id + output : '';
+  // Chromium only plays a connection's sound into the graph while an element holds on to it too.
+  if ($('secondAudioTap').srcObject?.getAudioTracks()[0] !== (track || undefined)) $('secondAudioTap').srcObject = track && new MediaStream([track]);
+  hearVoices();
+  if ((linkRoute?.wanted || '') === wanted) return;
+  closeRoute(linkRoute);
+  linkRoute = null;
+  if (!wanted) return;
+  try {
+    linkRoute = { ...openRoute(new MediaStream([track]), output, settings.phoneAudioDelay), wanted };
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function showSecond() {
+  $('secondBody').hidden = !settings.second;
+  $('swapRow').hidden = settings.secondLayout === 'solo';
+  $('secondSoundRow').hidden = $('linkBox').hidden = !link;
+  if (!link) return;
+  const { state, once } = link;
+  const stuck = state === 'found' && performance.now() - link.since > 10000;
+  const texts = {
+    outdated: 'This pairing server is too old for guest links. It has to be updated first.',
+    offline: 'Connecting to the pairing server…',
+    waiting: once
+      ? 'Send this link to your guest, or let them scan the code. It works for one phone, and stops when you end it or quit this app.'
+      : 'Scan this with your other phone. It remembers this PC afterwards.',
+    found: !stuck
+      ? 'Connecting…'
+      : once
+        ? 'Your guest was found, but their video cannot get through. Ask them to turn off any VPN, or to switch between Wi-Fi and mobile data.'
+        : NO_VIDEO,
+    connected: `${once ? 'Your guest' : 'Your second phone'} is connected${secondOnAir() ? ' and on screen' : ''}.`,
+  };
+  setText('linkState', texts[state]);
+  $('linkQr').hidden = $('linkCopy').hidden = state !== 'waiting';
+  $('linkNew').hidden = state === 'outdated';
+  $('linkEnd').hidden = !once || state === 'outdated';
+}
+
+// ---------- recording ----------
+
+// Keeps a recording listening to whoever has a microphone on. Safe to call at any time.
+function hearVoices() {
+  if (!recorder.active()) return;
+  recorder.hear('phone', settings.phoneMicOn && phoneMicLive() ? phoneTrack : null);
+  recorder.hear('second', settings.secondSound && link?.mic ? link.audio : null);
+}
+
+// This PC's microphone for a recording, or null when it should have none.
+async function recordingMicrophone() {
+  const choice = settings.recordMic;
+  if (!choice || (choice === 'auto' && settings.phoneMicOn && phoneMicLive() && phoneTrack)) return null;
+  const deviceId = ['auto', 'default'].includes(choice) ? undefined : { exact: choice };
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { deviceId, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    toast('No microphone could be opened, so this has no sound from this PC.');
+    return null;
+  }
+}
+
+let recordingBusy = false;
+
+async function toggleRecording() {
+  if (recordingBusy) return;
+  recordingBusy = true;
+  try {
+    if (recorder.active()) await finishRecording();
+    else if (performance.now() - lastFrameAt > 1500) toast('There is no picture to record yet.');
+    else {
+      $('showFile').hidden = true;
+      const microphone = await recordingMicrophone();
+      try {
+        await recorder.start({ upright: settings.upright, microphone, onFail: () => finishRecording('The recording stopped: its file could not be written.') });
+      } catch (error) {
+        microphone?.getTracks().forEach((track) => track.stop());
+        throw error;
+      }
+      if (covered) recorder.cover();
+      hearVoices();
+    }
+  } catch (error) {
+    console.error(error);
+    toast('The recording could not be started.');
+  } finally {
+    recordingBusy = false;
+  }
+  sendRemote();
+  showActions();
+}
+
+async function finishRecording(problem) {
+  await recorder.stop().catch((error) => console.error(error));
+  $('showFile').hidden = false;
+  toast(problem || 'Saved in Videos, Phone Cam Stream');
+  sendRemote();
+  showActions();
+}
+
+function takePhoto() {
+  if (covered) return toast('Uncover the camera first.');
+  if (performance.now() - lastFrameAt > 1500) return toast('There is no picture yet.');
+  photoWanted = true;
+}
+
+// source is the finished picture, still to be turned and mirrored.
+async function savePhoto(source, how) {
+  try {
+    await api.savePhoto(await photograph(source, how));
+    $('showFile').hidden = false;
+    toast('Photo saved and copied');
+  } catch (error) {
+    console.error(error);
+    toast('The photo could not be saved.');
+  }
 }
 
 // ---------- presets ----------
@@ -641,6 +952,7 @@ async function checkUpdates() {
 function installUpdate(event) {
   event.preventDefault();
   if (readers) return toast('An app is using the camera. Update when your call is over.');
+  if (recorder.active()) return toast('Stop the recording first.');
   api.installUpdate();
 }
 
@@ -706,8 +1018,14 @@ async function startVideo(track) {
       }
       const wanted = !covered && api.frames.wanted();
       if (wanted) lastSentAt = lastFrameAt;
-      if (effects && (wanted || windowVisible)) {
-        const result = picture.render(frame, pictureOptions(), wanted, windowVisible);
+      const recording = recorder.active();
+      const photo = photoWanted && !covered;
+      photoWanted = false;
+      const how = { turns: turns(), mirror: mirrored() };
+      let finished = frame;
+      if (effects && (wanted || windowVisible || recording || photo)) {
+        const result = picture.render(frame, pictureOptions(), wanted, windowVisible || recording || photo, photo);
+        if (result) finished = $('processed');
         if (!result) {
           effectsFailed();
           if (wanted) await sendFrame(frame);
@@ -717,6 +1035,9 @@ async function startVideo(track) {
       } else if (wanted) {
         await sendFrame(frame);
       }
+      if (recording && covered) recorder.cover();
+      else if (recording) recorder.draw(finished, how);
+      if (photo) savePhoto(finished, how);
     } catch (error) {
       console.error(error);
     } finally {
@@ -775,6 +1096,7 @@ function onPhoneMic(mic) {
     phoneMicSince = Date.now();
   }
   phoneMic = { on, name: String(mic.name || '').slice(0, 80) };
+  hearVoices();
   showPhoneGuide();
 }
 
@@ -831,13 +1153,15 @@ function setRouteDelay(route, delayMs) {
 function buildPhoneAudio() {
   closeRoute(phoneRoute);
   phoneRoute = null;
+  // Chromium only plays a connection's sound into the graph while an element holds on to it too.
+  $('phoneAudioTap').srcObject = phoneTrack && new MediaStream([phoneTrack]);
   showPhoneGuide();
+  hearVoices();
+  buildLinkAudio();
   const output = chosenOutput('phoneAudioOut');
   if (!phoneTrack || !settings.phoneMicOn || !output) return;
   try {
-    const stream = new MediaStream([phoneTrack]);
-    $('phoneAudioTap').srcObject = stream;
-    phoneRoute = openRoute(stream, output, settings.phoneAudioDelay);
+    phoneRoute = openRoute(new MediaStream([phoneTrack]), output, settings.phoneAudioDelay);
   } catch {
     toast('That audio output could not be opened.');
   }
@@ -893,6 +1217,7 @@ async function listAudioDevices() {
   microphones = devices.filter((device) => device.kind === 'audioinput');
   fillSelect($('phoneAudioOut'), [['', 'Automatic'], ['default', 'Default speakers']], speakers, settings.phoneAudioOut);
   fillSelect($('micIn'), [['default', 'Default microphone']], microphones, settings.micIn);
+  fillSelect($('recordMic'), [['auto', 'Automatic'], ['', 'None'], ['default', 'Default microphone']], microphones, settings.recordMic);
   fillSelect($('micOut'), [['', 'Automatic']], speakers, settings.micOut);
   $('cableNote').hidden = speakers.some((device) => CABLE_PATTERN.test(device.label));
   showPhoneGuide();
@@ -1001,6 +1326,7 @@ function closePeer() {
   pendingCandidates = [];
   phoneTrack = null;
   phoneVideo = null;
+  phoneCamera = true;
   phoneShowing = false;
   phoneMic = null;
   phoneHeard = false;
@@ -1037,7 +1363,10 @@ function createPeer(id) {
     showPhoneGuide();
     showCall();
     showActions();
-    if (pc.connectionState === 'connected') setStatus('Live', 'live');
+    if (pc.connectionState === 'connected') {
+      waitingFor('');
+      setStatus('Live', 'live');
+    }
     else if (pc.connectionState === 'connecting') setStatus('Phone connecting', '');
     else if (pc.connectionState === 'failed') {
       closePeer();
@@ -1049,21 +1378,10 @@ function createPeer(id) {
 async function onSignal(data) {
   if (data.kind === 'offer') {
     if (data.session !== session) createPeer(data.session);
-    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
-
-    // Without this the phone may send sideways pixels plus a rotation flag; dropping it makes the phone rotate them itself.
-    for (const transceiver of pc.getTransceivers()) {
-      const extensions = transceiver.getHeaderExtensionsToNegotiate?.();
-      if (!extensions) continue;
-      for (const extension of extensions) if (extension.uri === ORIENTATION_EXTENSION) extension.direction = 'stopped';
-      try {
-        transceiver.setHeaderExtensionsToNegotiate(extensions);
-      } catch {}
-    }
-
-    // The phone's camera comes first; a second video slot is where it wants the call window.
-    callTransceiver = pc.getTransceivers().filter((transceiver) => transceiver.receiver.track.kind === 'video')[1] || null;
-    if (callTransceiver) {
+    const sdp = await answerOffer(pc, data.sdp, () => {
+      // The phone's camera comes first; a second video slot is where it wants the call window.
+      callTransceiver = pc.getTransceivers().filter((transceiver) => transceiver.receiver.track.kind === 'video')[1] || null;
+      if (!callTransceiver) return;
       callTransceiver.direction = 'sendonly';
       // Phones decode H.264 in hardware, which matters while they are also encoding their own camera.
       const codecs = RTCRtpSender.getCapabilities('video').codecs;
@@ -1071,12 +1389,8 @@ async function onSignal(data) {
       try {
         callTransceiver.setCodecPreferences([...codecs.filter(isH264), ...codecs.filter((codec) => !isH264(codec))]);
       } catch {}
-    }
-
-    const answer = await pc.createAnswer();
-    const sdp = answer.sdp.replace(new RegExp(`a=extmap:\\d+ ${ORIENTATION_EXTENSION}\\r\\n`, 'g'), '');
-    await pc.setLocalDescription({ type: 'answer', sdp });
-    signal({ kind: 'answer', session, sdp: pc.localDescription.sdp });
+    });
+    signal({ kind: 'answer', session, sdp });
     await sendCall();
     for (const candidate of pendingCandidates.splice(0)) await pc.addIceCandidate(candidate).catch(() => {});
   } else if (data.kind === 'candidate' && pc && data.session === session) {
@@ -1086,8 +1400,10 @@ async function onSignal(data) {
     phoneTurns = (Math.round(Number(data.rotation) / 90) || 0) & 3;
     onPhoneZoom(data.zoom);
     onPhoneMic(data.mic);
-    if (Boolean(data.showing) !== phoneShowing) {
+    const camera = data.camera !== false;
+    if (Boolean(data.showing) !== phoneShowing || camera !== phoneCamera) {
       phoneShowing = Boolean(data.showing);
+      phoneCamera = camera;
       applySource();
     }
   } else if (data.kind === 'command' && data.session === session) {
@@ -1102,6 +1418,7 @@ async function connect() {
   previous?.close();
   closePeer();
   setStatus('Connecting to the pairing server', '');
+  waitingFor('server');
 
   const base = serverBase();
   iceServers = await fetch(`${base}/config.json`)
@@ -1117,9 +1434,13 @@ async function connect() {
   };
   active.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.type === 'joined') setStatus(message.peer ? 'Phone found' : 'Waiting for phone', '');
-    else if (message.type === 'peer') {
+    if (message.iceServers) iceServers = message.iceServers;
+    if (message.type === 'joined') {
+      waitingFor(message.peer ? 'video' : '');
+      setStatus(message.peer ? 'Phone found' : 'Waiting for phone', '');
+    } else if (message.type === 'peer') {
       if (!message.present) closePeer();
+      waitingFor(message.present ? 'video' : '');
       setStatus(message.present ? 'Phone found' : 'Waiting for phone', '');
     } else if (message.type === 'signal') {
       signalQueue = signalQueue.then(() => onSignal(message.data)).catch((error) => console.error(error));
@@ -1127,8 +1448,14 @@ async function connect() {
   };
   active.onclose = (event) => {
     if (socket !== active) return;
-    if (event.code === 4001) return setStatus('Opened in another window', 'bad');
-    if (pc?.connectionState !== 'connected') setStatus('Cannot reach the pairing server. Retrying', 'bad');
+    if (event.code === 4001) {
+      waitingFor('');
+      return setStatus('Opened in another window', 'bad');
+    }
+    if (pc?.connectionState !== 'connected') {
+      waitingFor('server');
+      setStatus('Cannot reach the pairing server. Retrying', 'bad');
+    }
     socketRetry = Math.min(socketRetry + 1, 5);
     setTimeout(() => socket === active && connect(), socketRetry * 1000);
   };
@@ -1138,11 +1465,15 @@ async function pollStats() {
   const live = showOverlay();
   showPhoneGuide();
   showStatus();
-  if (settings.source !== 'phone' && !webcam && performance.now() - webcamTriedAt > 5000) syncWebcam().catch((error) => console.error(error));
+  showActions();
+  showSecond();
+  for (const slot of Object.values(cams)) {
+    if (wantedWebcam(slot) && !slot.open && performance.now() - slot.triedAt > 5000) syncWebcam(slot).catch((error) => console.error(error));
+  }
   if (!phoneActive()) {
-    const { width, height, frameRate } = webcam?.track.getSettings() || {};
+    const { width = 0, height = 0, frameRate } = liveTrack?.getSettings() || {};
     $('stats').textContent = [`${width}×${height}`, `${Math.round(frameRate || 0)} fps`, ...(effects && picture.cost() ? [`effects ${picture.cost().toFixed(1)} ms`] : [])].join(' · ');
-    $('stats').hidden = !webcam || !live;
+    $('stats').hidden = !liveTrack || !live;
     return;
   }
   if (!pc || pc.connectionState !== 'connected') return;
@@ -1197,6 +1528,43 @@ function bindToggle(id, after) {
     save({ [id]: $(id).checked });
     after?.();
   };
+}
+
+function bindSelect(id, after) {
+  const show = () => ($(id).value = settings[id]);
+  refreshers.push(show);
+  show();
+  $(id).onchange = () => {
+    save({ [id]: $(id).value });
+    after?.();
+  };
+}
+
+// A button that turns something a quarter further each time.
+function bindTurn(id) {
+  const show = () => ($(id).textContent = `${settings[id] * 90}°`);
+  show();
+  $(id).onclick = () => {
+    save({ [id]: (settings[id] + 1) & 3 });
+    show();
+    showPicture();
+  };
+}
+
+// The picture behind "My own picture". Huge ones are made smaller first: no frame shows more than this.
+async function useImage(bytes) {
+  const image = await createImageBitmap(new Blob([bytes]));
+  const scale = Math.min(1, 2560 / Math.max(image.width, image.height));
+  const fitted = await createImageBitmap(image, { resizeWidth: Math.round(image.width * scale), resizeHeight: Math.round(image.height * scale), resizeQuality: 'high' });
+  image.close();
+  picture.setBackdropImage(fitted);
+}
+
+async function chooseImage() {
+  const bytes = await api.chooseBackdrop();
+  if (!bytes) return;
+  await useImage(bytes);
+  await api.keepBackdrop(bytes);
 }
 
 function bindDelay(id, route) {
@@ -1281,6 +1649,63 @@ async function init() {
     showPicture();
   };
   bindToggle('fill', place);
+  const showUpright = () => ($('uprightNote').hidden = !settings.upright);
+  refreshers.push(showUpright);
+  showUpright();
+  bindToggle('upright', () => {
+    showUpright();
+    place();
+  });
+  bindSelect('secondLayout', applySource);
+  bindToggle('secondSwapped', applySource);
+  bindToggle('secondSound', buildLinkAudio);
+  bindSelect('recordMic');
+  $('deskStyle').append(new Option('Off', ''), ...Object.entries(STYLES).map(([name, label]) => new Option(label, name)));
+  bindSelect('deskStyle', showPicture);
+  bindTurn('secondRotate');
+  bindTurn('deskRotate');
+  if (settings.second === 'guest') save({ second: '' });
+  $('second').onchange = () => {
+    if (link?.once && link.state === 'connected' && !confirm("End your guest's connection?")) return ($('second').value = settings.second);
+    save({ second: $('second').value });
+    openSecond();
+  };
+  $('linkCopy').onclick = async () => {
+    await navigator.clipboard.writeText(linkAddress());
+    toast('Link copied');
+  };
+  $('linkNew').onclick = () => {
+    const question = link.once ? 'Make a new link? The current one stops working.' : 'Create a new code? Your second phone will need to scan it again.';
+    if (!confirm(question)) return;
+    save({ secondRoom: null });
+    openSecond();
+  };
+  $('linkEnd').onclick = () => {
+    save({ second: '' });
+    $('second').value = '';
+    openSecond();
+  };
+  $('record').onclick = toggleRecording;
+  $('photo').onclick = takePhoto;
+  $('showFile').onclick = (event) => {
+    event.preventDefault();
+    api.showFile();
+  };
+  const showTag = () => {
+    $('tagRows').hidden = !settings.tagOn;
+    showPicture();
+  };
+  bindToggle('tagOn', showTag);
+  for (const id of ['tagName', 'tagTitle']) {
+    $(id).value = settings[id];
+    $(id).oninput = () => {
+      save({ [id]: $(id).value });
+      showPicture();
+    };
+  }
+  showTag();
+  $('chooseImage').onclick = () => chooseImage().catch(() => toast('That picture could not be opened.'));
+  api.backdropImage().then((bytes) => bytes && useImage(bytes)).catch((error) => console.error(error));
   bindToggle('mirror', showPicture);
   bindToggle('showCorner', showPicture);
   bindToggle('autoFrame', () => {
@@ -1291,17 +1716,11 @@ async function init() {
   $('installUpdate').onclick = installUpdate;
   bindToggle('checkUpdates', () => checkUpdates().catch(() => {}));
   bindSlider('straighten', (value) => (value ? String(value) : 'Off'), showPicture);
-  const showDeskRotate = () => ($('deskRotate').textContent = `${settings.deskRotate * 90}°`);
-  showDeskRotate();
-  $('deskRotate').onclick = () => {
-    save({ deskRotate: (settings.deskRotate + 1) & 3 });
-    showDeskRotate();
-    showPicture();
-  };
   $('cover').onclick = () => setCover(!covered);
   $('showThis').onclick = () => setShow(!showing);
   $('source').onchange = () => {
     save({ source: $('source').value });
+    listWebcams().catch(() => {});
     chooseSource();
   };
   $('presetForm').onsubmit = (event) => {
@@ -1344,6 +1763,7 @@ async function init() {
   $('background').onchange = () => {
     save({ background: $('background').value });
     showBackground();
+    if (settings.background === 'image') api.backdropImage().then((bytes) => bytes || $('chooseImage').click());
   };
   const custom = new Option('Custom', '');
   custom.hidden = true;
@@ -1383,7 +1803,8 @@ async function init() {
   };
   api.onVisible((visible) => {
     windowVisible = visible;
-    syncWebcam().catch((error) => console.error(error));
+    sendRemote();
+    syncWebcams();
   });
   windowVisible = await api.visible();
   showZoom();
@@ -1444,6 +1865,7 @@ async function init() {
     save({ server: value });
     showPairing();
     connect();
+    openSecond();
   };
   document.addEventListener('click', (event) => {
     const link = event.target.closest('[data-open]');
@@ -1460,16 +1882,17 @@ async function init() {
     if (count > readers) lastSentAt = 0;
     readers = count;
     sendPlaceholder();
-    syncWebcam().catch((error) => console.error(error));
+    sendRemote();
+    syncWebcams();
   });
   $('version').textContent = `Version ${await api.version()}`;
 
   await listAudioDevices();
   await listWebcams();
-  syncWebcam().catch((error) => console.error(error));
+  openSecond();
   navigator.mediaDevices.addEventListener('devicechange', async () => {
     await listWebcams();
-    webcamTriedAt = 0;
+    cams.first.triedAt = cams.second.triedAt = 0;
     await listAudioDevices();
     if ((phoneRoute?.sinkId || '') !== chosenOutput('phoneAudioOut')) buildPhoneAudio();
     buildMicDelay();

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, desktopCapturer, globalShortcut, ipcMain, shell, session, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, ClipboardItem, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, shell, session, nativeImage, nativeTheme } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,14 +9,28 @@ const QRCode = require('qrcode');
 
 const DEFAULT_SERVER = 'https://cam.eravue.com';
 const SERVER_OVERRIDE = process.env.PCS_SERVER;
+// Set for a test copy running beside the real app: it uses this pipe and leaves the virtual camera alone (see preload.js).
+const TEST_COPY = Boolean(process.env.PCS_PIPE);
 const DEFAULTS = {
   server: DEFAULT_SERVER,
   room: null,
   source: 'phone',
+  second: '',
+  secondRoom: null,
+  secondLayout: 'corner',
+  secondSwapped: false,
+  secondRotate: 0,
+  secondSound: true,
   autoFrame: false,
   straighten: 0,
   deskRotate: 0,
+  deskStyle: '',
   showCorner: true,
+  upright: false,
+  tagOn: false,
+  tagName: '',
+  tagTitle: '',
+  recordMic: 'auto',
   presets: [],
   hotkeys: true,
   checkUpdates: true,
@@ -94,6 +108,7 @@ let saveTimer = null;
 let pickedWindow = null;
 let covered = false;
 let updateReady = '';
+let lastFile = '';
 let camera = { state: 'starting', detail: '' };
 
 function loadSettings() {
@@ -132,6 +147,7 @@ function setCamera(state, detail = '') {
 }
 
 function startCamera() {
+  if (TEST_COPY) return setCamera('ready');
   if (!fs.existsSync(hostPath)) return setCamera('error', 'The virtual camera files are missing. Reinstall the app.');
 
   host = spawn(hostPath, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
@@ -162,6 +178,27 @@ async function listWindows() {
   return sources
     .filter((source) => source.id !== own && source.name && !source.thumbnail.isEmpty())
     .map((source) => ({ id: source.id, name: source.name, thumbnail: source.thumbnail.toDataURL() }));
+}
+
+// A new, dated file in the user's Videos or Pictures folder.
+function newFile(kind, extension) {
+  const folder = path.join(app.getPath(kind === 'photo' ? 'pictures' : 'videos'), 'Phone Cam Stream');
+  fs.mkdirSync(folder, { recursive: true });
+  const now = new Date();
+  const local = new Date(now - now.getTimezoneOffset() * 60000).toISOString();
+  return path.join(folder, `${local.slice(0, 10)} ${local.slice(11, 23).replace(/[:.]/g, '-')}.${extension}`);
+}
+
+// The user's own backdrop is copied beside the settings, so moving or deleting the original does not lose it.
+const backdropFile = path.join(app.getPath('userData'), 'backdrop-image');
+
+async function chooseBackdrop() {
+  const { filePaths } = await dialog.showOpenDialog(window, {
+    title: 'Choose a background picture',
+    properties: ['openFile'],
+    filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'gif'] }],
+  });
+  return filePaths[0] ? fs.promises.readFile(filePaths[0]) : null;
 }
 
 function frame() {
@@ -223,7 +260,7 @@ function createWindow() {
 function setHotkeys() {
   globalShortcut.unregisterAll();
   if (!settings.hotkeys) return [];
-  const keys = { C: 'cover', S: 'show' };
+  const keys = { C: 'cover', S: 'show', R: 'record', P: 'photo' };
   for (let number = 1; number <= 9; number++) keys[number] = `preset${number}`;
   return Object.keys(keys).filter((key) => {
     try {
@@ -326,6 +363,17 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('camera:get', () => camera);
     ipcMain.handle('visible', isVisible);
     ipcMain.handle('qr', (_event, text) => QRCode.toDataURL(String(text), { margin: 1, width: 440, errorCorrectionLevel: 'M' }));
+    ipcMain.handle('video:new', (_event, extension) => (lastFile = newFile('video', extension === 'mp4' ? 'mp4' : 'webm')));
+    ipcMain.handle('photo:save', async (_event, bytes) => {
+      const file = newFile('photo', 'png');
+      await fs.promises.writeFile(file, bytes);
+      await clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })]);
+      lastFile = file;
+    });
+    ipcMain.on('file:show', () => lastFile && shell.showItemInFolder(lastFile));
+    ipcMain.handle('backdrop:choose', chooseBackdrop);
+    ipcMain.handle('backdrop:keep', (_event, bytes) => fs.promises.writeFile(backdropFile, bytes));
+    ipcMain.handle('backdrop:get', () => fs.promises.readFile(backdropFile).catch(() => null));
     ipcMain.handle('version', () => app.getVersion());
     // Its setup asks for administrator rights itself and shows its own window. An empty answer from openPath means it started.
     ipcMain.handle('cable:install', async () => fs.existsSync(cableSetup) && (await shell.openPath(cableSetup)) === '');

@@ -1,5 +1,5 @@
 // Picture effects on the GPU: cropping, digital zoom, auto framing, sharpening, color, background blur, drawn backdrops,
-// straightening a desk seen at an angle, and a second picture in the corner.
+// straightening a desk seen at an angle, cleaning up paper, a second picture in the corner or alongside, and a name tag.
 // A frame goes in, the finished picture is drawn to the preview canvas and, when an app is using the camera,
 // read back as NV12 bytes for the virtual camera.
 //
@@ -48,9 +48,13 @@ export const BACKDROPS = {
   dots: { label: 'Dots', colors: 2 },
   rings: { label: 'Rings', colors: 2 },
   grid: { label: 'Grid', colors: 2 },
+  image: { label: 'My own picture', colors: 0, still: true },
 };
 const BACKDROP_NAMES = Object.keys(BACKDROPS);
-const INTEGERS = new Set(['uTurns', 'uScene']);
+const INTEGERS = new Set(['uTurns', 'uScene', 'uInsetTurns', 'uStyle']);
+// Ways to show a page or a board, for reading rather than for looks. Their order here is their number in the shader.
+export const STYLES = { paper: 'Clean paper', inverted: 'White on black', contrast: 'Yellow on black' };
+const STYLE_NAMES = Object.keys(STYLES);
 
 const VERTEX = `#version 300 es
 uniform float uFlip;
@@ -71,7 +75,8 @@ uniform int uTurns;
 uniform float uKeystone;
 uniform float uWhole;
 // The picture is turned upright for the person finder, so its mask lives in upright coordinates.
-vec2 toSource(vec2 p) { return uTurns == 1 ? vec2(p.y, 1.0 - p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(1.0 - p.y, p.x) : p; }
+vec2 turned(vec2 p, int turns) { return turns == 1 ? vec2(p.y, 1.0 - p.x) : turns == 2 ? 1.0 - p : turns == 3 ? vec2(1.0 - p.y, p.x) : p; }
+vec2 toSource(vec2 p) { return turned(p, uTurns); }
 vec2 toUpright(vec2 p) { return uTurns == 1 ? vec2(1.0 - p.y, p.x) : uTurns == 2 ? 1.0 - p : uTurns == 3 ? vec2(p.y, 1.0 - p.x) : p; }
 // Where in the source a point of the finished picture comes from. The keystone spreads out the far edge of a desk that the
 // camera sees at an angle, keeping the near edge where it is.
@@ -101,6 +106,10 @@ uniform float uAspect;
 uniform float uPixel;
 uniform float uScale;
 uniform float uGrain;
+uniform sampler2D uImage;
+uniform vec2 uImageCrop;
+// The virtual camera mirrors the whole picture last. Things that must not come out reversed are flipped here beforehand.
+uniform float uMirror;
 
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -136,6 +145,10 @@ float terrain(vec2 p, float t) {
 
 // at: the place in the upright picture, 0 to 1 each way.
 vec3 backdrop(vec2 at) {
+  if (uScene == 11) {
+    vec2 q = uMirror > 0.5 ? vec2(1.0 - at.x, at.y) : at;
+    return textureLod(uImage, (q - 0.5) * uImageCrop + 0.5, 0.0).rgb;
+  }
   vec2 p = (at - 0.5) * vec2(uAspect, 1.0);
   float t = uPhase * 6.2831853;
   vec3 lab = uColorA;
@@ -260,8 +273,9 @@ void main() {
   shrink: `${HEADER}
 uniform sampler2D uSource;
 uniform sampler2D uMask;
+uniform float uEven;
 void main() {
-  float weight = 1.0 - smoothstep(0.05, 0.4, texture(uMask, onMask(uv)).r) + 0.02;
+  float weight = uEven > 0.5 ? 1.0 : 1.0 - smoothstep(0.05, 0.4, texture(uMask, onMask(uv)).r) + 0.02;
   color = vec4(texture(uSource, view(uv)).rgb * weight, weight);
 }`,
 
@@ -298,9 +312,22 @@ uniform vec3 uShadows;
 uniform vec3 uHighlights;
 uniform sampler2D uInset;
 uniform vec4 uInsetBox;
+uniform vec2 uInsetCrop;
+uniform int uInsetTurns;
+uniform float uFrame;
+uniform vec2 uSpread;
+uniform int uStyle;
+uniform sampler2D uTag;
+uniform float uTagged;
 
 void main() {
-  vec2 p = view(uv);
+  vec2 whole = toUpright(uv);
+  // As it will be seen once the virtual camera has mirrored it.
+  vec2 seen = uMirror > 0.5 ? vec2(1.0 - whole.x, whole.y) : whole;
+  // Beside a second picture, this one gets the first half.
+  vec2 part = seen * uSpread;
+  vec2 at = toSource(uMirror > 0.5 ? vec2(1.0 - part.x, part.y) : part);
+  vec2 p = view(at);
   vec3 c = textureLod(uSource, p, 0.0).rgb;
 
   if (uSharpen > 0.0) {
@@ -316,9 +343,18 @@ void main() {
   }
 
   if (uBlur > 0.5) {
-    vec4 blurred = texture(uBlurred, uv);
-    float person = smoothstep(0.2, 0.65, texture(uMask, onMask(uv)).r);
+    vec4 blurred = texture(uBlurred, at);
+    float person = smoothstep(0.2, 0.65, texture(uMask, onMask(at)).r);
     c = mix(blurred.rgb / max(blurred.a, 1e-3), c, person);
+  }
+
+  if (uStyle > 0) {
+    // Judged against its own surroundings, paper is white in the light and in the shade, and ink is dark in both.
+    vec4 around = texture(uBlurred, at);
+    c = smoothstep(vec3(0.3), vec3(0.92), c / max(around.rgb / max(around.a, 1e-3), vec3(0.05)));
+    float ink = 1.0 - dot(c, vec3(0.2126, 0.7152, 0.0722));
+    if (uStyle == 2) c = vec3(ink);
+    else if (uStyle == 3) c = ink * vec3(1.0, 0.88, 0.15);
   }
 
   c = pow(pow(c, vec3(2.2)) * uGain, vec3(1.0 / 2.2));
@@ -329,15 +365,21 @@ void main() {
   c = c * (1.0 - uLift) + uLift;
 
   if (uScene > 0) {
-    float person = smoothstep(0.35, 0.75, texture(uMask, onMask(uv)).r);
-    if (person < 0.999) c = mix(backdrop(toUpright(uv)), c, person);
+    float person = smoothstep(0.35, 0.75, texture(uMask, onMask(at)).r);
+    if (person < 0.999) c = mix(backdrop(toUpright(at)), c, person);
   }
   if (uInsetBox.z > 0.0) {
-    vec2 shape = vec2(uAspect, 1.0);
-    vec2 q = (toUpright(uv) - uInsetBox.xy) / uInsetBox.zw;
-    vec2 past = abs((q - 0.5) * uInsetBox.zw * shape) - 0.5 * uInsetBox.zw * shape + 0.02;
-    float edge = length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - 0.02;
-    c = mix(c, textureLod(uInset, q, 0.0).rgb, 1.0 - smoothstep(-0.5 * uPixel, 0.5 * uPixel, edge));
+    vec2 shape = vec2(uFrame, 1.0);
+    vec2 q = (seen - uInsetBox.xy) / uInsetBox.zw;
+    // Rounded in the corner, square alongside.
+    float corner = uSpread.x + uSpread.y > 2.5 ? 0.0 : 0.02;
+    vec2 past = abs((q - 0.5) * uInsetBox.zw * shape) - 0.5 * uInsetBox.zw * shape + corner;
+    float edge = length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - corner;
+    c = mix(c, textureLod(uInset, turned((q - 0.5) * uInsetCrop + 0.5, uInsetTurns), 0.0).rgb, 1.0 - smoothstep(-0.5 * uPixel, 0.5 * uPixel, edge));
+  }
+  if (uTagged > 0.5) {
+    vec4 tag = textureLod(uTag, seen, 0.0);
+    c = c * (1.0 - tag.a) + tag.rgb;
   }
   color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`,
@@ -463,6 +505,9 @@ export function createPicture(canvas, onFinderLost) {
   let goal = null;
   let framing = null;
   let framingAt = 0;
+  let backdropImage = null;
+  let backdropLoaded = false;
+  let tagLoaded = null;
 
   function compile(type, source) {
     const shader = gl.createShader(type);
@@ -502,7 +547,9 @@ export function createPicture(canvas, onFinderLost) {
 
     gl.getExtension('OES_texture_float_linear');
     shape = gl.createVertexArray();
-    textures = { source: texture(), inset: texture() };
+    textures = { source: texture(), inset: texture(), image: texture(), tag: texture() };
+    backdropLoaded = false;
+    tagLoaded = null;
     gridBuffer = gl.createBuffer();
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gridBuffer);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, GRID * GRID * 4, gl.STREAM_READ);
@@ -541,25 +588,27 @@ export function createPicture(canvas, onFinderLost) {
     }
   }
 
-  function resize(sourceWidth, sourceHeight) {
-    const width = Math.max(4, sourceWidth & ~3);
-    const height = Math.max(2, sourceHeight & ~1);
-    if (size && size.width === width && size.height === height) return;
+  // spread is how many times wider and taller the finished picture is than the main one in it.
+  function resize(sourceWidth, sourceHeight, spread, full) {
+    const width = Math.max(4, Math.round(sourceWidth * spread[0]) & ~3);
+    const height = Math.max(2, Math.round(sourceHeight * spread[1]) & ~1);
+    // The canvas is smaller than the picture unless all of it is asked for, as a photo does.
+    const preview = full ? 1 : Math.max(1, Math.ceil(Math.max(width, height) / PREVIEW_LONG_SIDE));
+    const [canvasWidth, canvasHeight] = [Math.round(width / preview), Math.round(height / preview)];
+    if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) Object.assign(canvas, { width: canvasWidth, height: canvasHeight });
+    if (size && size.width === width && size.height === height && size.spread === spread.join()) return;
     release('picture', 'packed', 'blurA', 'blurB');
 
-    const shrink = Math.min(1, BLUR_LONG_SIDE / Math.max(width, height));
-    const blurWidth = Math.max(8, Math.round(width * shrink));
-    const blurHeight = Math.max(8, Math.round(height * shrink));
+    const shrink = Math.min(1, BLUR_LONG_SIDE / Math.max(sourceWidth, sourceHeight));
+    const blurWidth = Math.max(8, Math.round(sourceWidth * shrink));
+    const blurHeight = Math.max(8, Math.round(sourceHeight * shrink));
     const blurFormat = floatTargets ? gl.RGBA16F : gl.RGBA8;
     targets.picture = target(width, height, gl.RGBA8);
     targets.packed = target(width / 4, height + height / 2, gl.RGBA8);
     targets.blurA = target(blurWidth, blurHeight, blurFormat);
     targets.blurB = target(blurWidth, blurHeight, blurFormat);
 
-    const preview = Math.max(1, Math.ceil(Math.max(width, height) / PREVIEW_LONG_SIDE));
-    canvas.width = Math.round(width / preview);
-    canvas.height = Math.round(height / preview);
-    size = { width, height };
+    size = { width, height, spread: spread.join() };
     bytes = new Uint8Array(width * height * 1.5);
     maskReady = false;
   }
@@ -693,22 +742,62 @@ export function createPicture(canvas, onFinderLost) {
     return { visible, pan: middle.map((value) => value - 0.5) };
   }
 
+  // Puts an image, canvas or video into a texture.
+  function upload(name, source) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, textures[name]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  }
+
+  // The share of a picture to keep, each way, so that it covers a space of another shape.
+  function cover(aspect, wanted) {
+    return aspect > wanted ? [wanted / aspect, 1] : [1, aspect / wanted];
+  }
+
+  // Where the second picture goes, in shares of the whole: a half when alongside, otherwise the bottom right corner.
+  function placeInset(inset, frame) {
+    const { videoWidth, videoHeight } = inset.video;
+    const aspect = inset.turns % 2 ? videoHeight / videoWidth : videoWidth / videoHeight;
+    if (inset.beside) {
+      const box = inset.beside === 'right' ? [0.5, 0, 0.5, 1] : [0, 0.5, 1, 0.5];
+      return { box, crop: cover(aspect, (frame * box[2]) / box[3]) };
+    }
+    // About a quarter of the longer way across, and never so tall that it takes over.
+    let across = frame >= 1 ? 0.26 : 0.42;
+    let down = (across * frame) / aspect;
+    const tallest = frame >= 1 ? 0.45 : 0.3;
+    if (down > tallest) {
+      across *= tallest / down;
+      down = tallest;
+    }
+    return { box: [1 - across - 0.03 / Math.max(1, frame), 1 - down - 0.03 * Math.min(1, frame), across, down], crop: [1, 1] };
+  }
+
   // options: base (the share of the picture's width and height to keep before zooming, for cropping to another shape),
   // follow (whether to frame the person automatically, which replaces zoom and pan), keystone (0 or more),
-  // inset (a playing video for the corner, or null), zoom (1 or more), pan (how far the zoomed view sits from the middle, as a share of the picture's
+  // inset (null, or a playing video to add with its turns, and beside: 'right' or 'below' to give it half the picture
+  // instead of a corner), mirror (whether the picture will be mirrored afterwards), style (a name from STYLES),
+  // tag (a see-through canvas to lay over everything, or null), zoom (1 or more), pan (how far the zoomed view sits from the middle, as a share of the picture's
   // width and height), turns (0-3, how the picture will be turned afterwards), sharpen and blur (0-1),
   // look, brightness, contrast, saturation, warmth and tint (-1 to 1), and backdrop: null, or style (a name from
   // BACKDROPS), colors (three like #1a2b3c), motion (0-1), size (1 is normal) and grain (0-1).
+  // full makes the canvas as large as the picture itself.
   // Returns the finished size, plus its NV12 bytes when wantBytes is set (the bytes are reused by the next call).
   // Returns null if the GPU is unavailable.
-  function render(frame, options, wantBytes, showPreview) {
+  function render(frame, options, wantBytes, showPreview, full = false) {
     try {
       if (!ready) build();
       if (gl.isContextLost()) return null;
       const started = performance.now();
       const base = options.base || [1, 1];
-      resize(Math.round(frame.displayWidth * base[0]), Math.round(frame.displayHeight * base[1]));
+      const sideways = options.turns % 2 === 1;
+      const inset = options.inset?.video.videoWidth ? options.inset : null;
+      const content = [Math.round(frame.displayWidth * base[0]), Math.round(frame.displayHeight * base[1])];
+      const spread = !inset?.beside ? [1, 1] : inset.beside === 'right' ? [2, 1] : [1, 2];
+      resize(...content, sideways ? [spread[1], spread[0]] : spread, full);
       const { width, height } = size;
+      const contentAspect = sideways ? content[1] / content[0] : content[0] / content[1];
+      const frameAspect = sideways ? height / width : width / height;
       const zoom = Math.max(1, options.zoom);
       let visible = base.map((share) => share / zoom);
       let pan = (options.pan || [0, 0]).map((value, axis) => {
@@ -718,13 +807,14 @@ export function createPicture(canvas, onFinderLost) {
       const whole = Boolean(options.follow && segmenter);
       const blur = options.blur > 0 && segmenter;
       const backdrop = !blur && segmenter && BACKDROPS[options.backdrop?.style] ? options.backdrop : null;
+      const style = STYLE_NAMES.indexOf(options.style) + 1;
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, textures.source);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, blur ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, blur || style ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
 
-      if (blur) {
+      if (blur || style) {
         gl.generateMipmap(gl.TEXTURE_2D);
       }
       if (blur || backdrop || whole) {
@@ -738,10 +828,10 @@ export function createPicture(canvas, onFinderLost) {
       }
       const placing = { uVisible: visible, uPan: pan, uTurns: options.turns, uWhole: whole ? 1 : 0, uKeystone: options.keystone || 0 };
       const blurring = blur && maskReady;
-      if (blurring) {
-        const sigma = 1.5 + options.blur * 12.5;
+      if (blurring || style) {
+        const sigma = style ? 16 : 1.5 + options.blur * 12.5;
         const { blurA, blurB } = targets;
-        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, placing);
+        draw('shrink', blurA, { uSource: textures.source, uMask: targets.mask.texture }, { ...placing, uEven: style ? 1 : 0 });
         draw('gauss', blurB, { uSource: blurA.texture }, { uStep: [1 / blurA.width, 0], uSigma: sigma });
         draw('gauss', blurA, { uSource: blurB.texture }, { uStep: [0, 1 / blurA.height], uSigma: sigma });
       }
@@ -752,28 +842,48 @@ export function createPicture(canvas, onFinderLost) {
         phase = (phase + (Math.min(100, started - phaseAt) / 1000 / LOOP_SECONDS) * backdrop.motion) % 1;
         phaseAt = started;
       }
-      const sideways = options.turns % 2 === 1;
+      // Without a picture of one's own yet, a plain color still hides the room.
+      const scene = !painting ? 0 : backdrop.style === 'image' && !backdropImage ? 1 : BACKDROP_NAMES.indexOf(backdrop.style) + 1;
+      if (scene === 11 && !backdropLoaded) {
+        upload('image', backdropImage);
+        backdropLoaded = true;
+      }
       const colors = painting ? backdrop.colors.map(toLab) : [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
 
       const graded = grade(options);
-      let insetBox = [0, 0, 0, 0];
-      if (options.inset?.videoWidth) {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, textures.inset);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, options.inset);
-        const aspect = sideways ? height / width : width / height;
-        // A quarter of the longer way across, in the bottom right corner with an even margin.
-        const across = aspect >= 1 ? 0.26 : 0.42;
-        const down = (across * aspect * options.inset.videoHeight) / options.inset.videoWidth;
-        insetBox = [1 - across - 0.03 / Math.max(1, aspect), 1 - down - 0.03 * Math.min(1, aspect), across, down];
+      let insetAt = { box: [0, 0, 0, 0], crop: [1, 1] };
+      if (inset) {
+        upload('inset', inset.video);
+        insetAt = placeInset(inset, frameAspect);
+      }
+      if (options.tag && options.tag !== tagLoaded) {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        upload('tag', options.tag);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        tagLoaded = options.tag;
       }
       draw(
         'finish',
         targets.picture,
-        { uSource: textures.source, uBlurred: targets.blurA.texture, uMask: targets.mask.texture, uInset: textures.inset },
+        {
+          uSource: textures.source,
+          uBlurred: targets.blurA.texture,
+          uMask: targets.mask.texture,
+          uInset: textures.inset,
+          uImage: textures.image,
+          uTag: textures.tag,
+        },
         {
           ...placing,
-          uInsetBox: insetBox,
+          uInsetBox: insetAt.box,
+          uInsetCrop: insetAt.crop,
+          uInsetTurns: inset?.turns || 0,
+          uSpread: spread,
+          uMirror: options.mirror ? 1 : 0,
+          uFrame: frameAspect,
+          uStyle: style,
+          uTagged: options.tag ? 1 : 0,
+          uImageCrop: scene === 11 ? cover(backdropImage.width / backdropImage.height, contentAspect) : [1, 1],
           uTexel: [1 / frame.displayWidth, 1 / frame.displayHeight],
           uSharpen: options.sharpen,
           uBlur: blurring ? 1 : 0,
@@ -783,12 +893,12 @@ export function createPicture(canvas, onFinderLost) {
           uLift: graded.lift,
           uShadows: graded.shadows,
           uHighlights: graded.highlights,
-          uScene: painting ? BACKDROP_NAMES.indexOf(backdrop.style) + 1 : 0,
+          uScene: scene,
           uColorA: colors[0],
           uColorB: colors[1],
           uColorC: colors[2],
           uPhase: phase,
-          uAspect: sideways ? height / width : width / height,
+          uAspect: contentAspect,
           uPixel: 1 / (sideways ? width : height),
           uScale: painting ? backdrop.size : 1,
           uGrain: painting ? backdrop.grain * 0.08 : 0,
@@ -851,5 +961,12 @@ export function createPicture(canvas, onFinderLost) {
   canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
   canvas.addEventListener('webglcontextrestored', () => (ready = false));
 
-  return { render, loadFinder, cost: () => cost };
+  // An ImageBitmap for the backdrop of one's own.
+  function setBackdropImage(image) {
+    backdropImage?.close();
+    backdropImage = image;
+    backdropLoaded = false;
+  }
+
+  return { render, loadFinder, setBackdropImage, cost: () => cost };
 }
