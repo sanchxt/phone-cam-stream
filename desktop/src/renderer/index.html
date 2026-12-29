@@ -39,7 +39,7 @@
       </div>
       <div class="notice" id="cameraNotice" hidden></div>
       <div class="notice" id="updateNotice" hidden>
-        <span id="updateText"></span> <a href="#" data-open="https://github.com/sanchxt/phone-cam-stream/releases/latest">Download</a> · <a href="#" id="skipUpdate">Not this one</a>
+        <span id="updateText"></span> <a href="#" id="installUpdate" hidden>Restart and update</a><a href="#" id="getUpdate" data-open="https://github.com/sanchxt/phone-cam-stream/releases/latest" hidden>Download</a> <a href="#" id="skipUpdate">Not this one</a>
       </div>
       <footer class="hint" id="usage">
         <span>In Zoom, Discord, OBS or your browser, choose <b>Phone Cam Stream</b> as the camera<span id="usageMic" hidden> and <b id="usageMicName"></b> as the microphone</span>.</span>
@@ -219,7 +219,7 @@
           <label class="row"><span>Start with Windows</span><input type="checkbox" id="launchAtLogin" class="switch"></label>
           <label class="row"><span>Shortcuts<small>Ctrl + Alt + Shift with C to cover the camera, S to show something, 1 to 9 for presets</small></span><input type="checkbox" id="hotkeys" class="switch"></label>
           <p class="note warn" id="hotkeyNote" hidden></p>
-          <label class="row"><span>Look for updates<small>Asks GitHub once a day</small></span><input type="checkbox" id="checkUpdates" class="switch"></label>
+          <label class="row"><span>Get updates<small>Downloads them from GitHub. You choose when to install</small></span><input type="checkbox" id="checkUpdates" class="switch"></label>
           <div class="row">
             <span>Pairing</span>
             <button id="showPairing" class="small">Show QR code</button>

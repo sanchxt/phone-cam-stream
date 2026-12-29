@@ -4,6 +4,7 @@ const { app, BrowserWindow, Menu, Tray, desktopCapturer, globalShortcut, ipcMain
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { autoUpdater } = require('electron-updater');
 const QRCode = require('qrcode');
 
 const DEFAULT_SERVER = 'https://cam.eravue.com';
@@ -92,6 +93,7 @@ let quitting = false;
 let saveTimer = null;
 let pickedWindow = null;
 let covered = false;
+let updateReady = '';
 let camera = { state: 'starting', detail: '' };
 
 function loadSettings() {
@@ -238,6 +240,7 @@ function showTray() {
     Menu.buildFromTemplate([
       { label: 'Open Phone Cam Stream', click: showWindow },
       { label: 'Cover camera', type: 'checkbox', checked: covered, click: () => window?.webContents.send('action', 'cover') },
+      ...(updateReady && updateReady !== settings.skippedVersion ? [{ label: `Version ${updateReady} is ready`, click: showWindow }] : []),
       { type: 'separator' },
       { label: 'Quit', click: () => app.quit() },
     ])
@@ -248,6 +251,31 @@ function createTray() {
   tray = new Tray(nativeImage.createFromPath(trayIcon).resize({ width: 16, height: 16 }));
   showTray();
   tray.on('click', showWindow);
+}
+
+// New versions come from the project's GitHub releases. The interface decides when to download and when to install.
+function setUpdates() {
+  autoUpdater.logger = null;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  let found = '';
+
+  // Just updated: the download has done its job. The installer may still be closing, so keep trying for a while.
+  if (process.argv.includes('--updated') && process.env.LOCALAPPDATA) {
+    fs.rm(path.join(process.env.LOCALAPPDATA, `${require('../package.json').name}-updater`, 'pending'), { recursive: true, force: true, maxRetries: 8, retryDelay: 500 }, () => {});
+  }
+
+  // Resolves to the newer version, or to nothing when this is the latest or the app runs from source.
+  ipcMain.handle('update:check', async () => {
+    const result = await autoUpdater.checkForUpdates();
+    return (found = result?.isUpdateAvailable ? result.updateInfo.version : '');
+  });
+  ipcMain.handle('update:download', async () => {
+    await autoUpdater.downloadUpdate();
+    updateReady = found;
+    showTray();
+  });
+  ipcMain.on('update:install', () => autoUpdater.quitAndInstall(true, true));
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -285,6 +313,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       saveSettingsSoon();
       if ('appearance' in patch) applyAppearance();
+      if ('skippedVersion' in patch) showTray();
       if ('launchAtLogin' in patch) {
         app.setLoginItemSettings({ openAtLogin: Boolean(settings.launchAtLogin), args: ['--hidden'] });
       }
@@ -305,6 +334,7 @@ if (!app.requestSingleInstanceLock()) {
       if (/^https:\/\//.test(String(url))) shell.openExternal(url);
     });
 
+    setUpdates();
     createWindow();
     createTray();
     startCamera();

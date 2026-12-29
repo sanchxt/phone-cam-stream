@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('api', {
   covered: (on) => ipcRenderer.send('covered', on),
   openSoundSettings: () => ipcRenderer.send('sound:settings'),
   version: () => ipcRenderer.invoke('version'),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.send('update:install'),
   open: (url) => ipcRenderer.send('open', url),
   finderFiles: async () => ({
     code: await fs.readFile(path.join(__dirname, '..', 'node_modules', '@mediapipe', 'tasks-vision', 'wasm', 'vision_wasm_internal.wasm')),

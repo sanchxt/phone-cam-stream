@@ -30,6 +30,8 @@ Video travels directly between the phone and the PC over your Wi-Fi (WebRTC, enc
 
 The installer lets you choose the folder. If you install to a drive other than the Windows drive, the app also keeps its settings and cache in a `data` folder beside itself instead of in your user profile.
 
+The app downloads new versions by itself and tells you when one is ready. **Restart and update** installs it, and Windows asks for permission each time. Your settings and pairing are kept.
+
 The phone remembers the PC. Next time, open the page again (add it to your home screen for one-tap access) with the desktop app running.
 
 ## Things to know
@@ -143,7 +145,7 @@ To test without a phone, `npx electron ../tools/fake-phone.js "<pairing link>"` 
 
 ## What it connects to
 
-The pairing server, Google's and Cloudflare's STUN servers (which tell the phone and PC their own addresses), and GitHub once a day to see whether there is a new version. The last one can be turned off in the **App** tab.
+The pairing server, Google's and Cloudflare's STUN servers (which tell the phone and PC their own addresses), and GitHub, once a day, for new versions of the app. The last one can be turned off with **Get updates** in the **App** tab.
 
 ## Troubleshooting
 

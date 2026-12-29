@@ -46,7 +46,84 @@
   FunctionEnd
 !macroend
 
+; Installed outside the Windows drive, the app keeps its settings in a data folder beside itself, and the uninstaller
+; that every update runs first empties that whole folder. So the data is copied out once the app has closed, and copied
+; back when the new files are in place. The original stays put until then, so a failed update loses nothing.
+!include LogicLib.nsh
+!include getProcessInfo.nsh
+Var pid
+!ifndef BUILD_UNINSTALLER
+  Var OldDir
+  Var KeptData
+!endif
+
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro keepData
+    !insertmacro freeDriver $OldDir
+  !else
+    !insertmacro freeDriver $INSTDIR
+  !endif
+!macroend
+
+; Windows' camera service keeps the virtual camera's file open long after the app has closed, and an open file cannot be
+; replaced. Stopping the service releases it. Windows starts the service again when a camera is next used.
+!macro freeDriver DIR
+  ${If} ${FileExists} "${DIR}\resources\vcam\PhoneCamSource.dll"
+    StrCpy $R8 0
+    ${Do}
+      ClearErrors
+      FileOpen $R9 "${DIR}\resources\vcam\PhoneCamSource.dll" a
+      ${IfNot} ${Errors}
+        FileClose $R9
+        ${ExitDo}
+      ${EndIf}
+      nsExec::Exec '"$SYSDIR\sc.exe" stop FrameServer'
+      Pop $R9
+      Sleep 500
+      IntOp $R8 $R8 + 1
+    ${LoopUntil} $R8 >= 30
+    ClearErrors
+  ${EndIf}
+!macroend
+
+!macro keepData
+  ReadRegStr $OldDir SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $OldDir == ""
+    StrCpy $OldDir $INSTDIR
+  ${EndIf}
+  StrCpy $KeptData "$OldDir.keep"
+
+  ; Without settings to copy, leave a copy from an interrupted update alone: it is put back below.
+  ${If} ${FileExists} "$OldDir\data\settings.json"
+    DetailPrint "Keeping your settings"
+    RMDir /r "$KeptData"
+    CreateDirectory "$KeptData"
+    CopyFiles /SILENT "$OldDir\data\*.*" "$KeptData"
+    ${IfNot} ${FileExists} "$KeptData\settings.json"
+      CopyFiles /SILENT "$OldDir\data\settings.json" "$KeptData"
+    ${EndIf}
+    ${IfNot} ${FileExists} "$KeptData\settings.json"
+      MessageBox MB_OK|MB_ICONSTOP "Your settings could not be copied to a safe place, so nothing was changed. Check that the drive has free space and try again." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+!macroend
+
 !macro customInstall
+  ${If} ${FileExists} "$KeptData\settings.json"
+    CreateDirectory "$INSTDIR\data"
+    CopyFiles /SILENT "$KeptData\*.*" "$INSTDIR\data"
+    ${If} ${FileExists} "$INSTDIR\data\settings.json"
+      RMDir /r "$KeptData"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+
   ${DisableX64FSRedirection}
   ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\resources\vcam\PhoneCamSource.dll"'
   ${EnableX64FSRedirection}
@@ -61,11 +138,6 @@
     DetailPrint "Installing VB-CABLE"
     ExecWait '"$INSTDIR\resources\vbcable\VBCABLE_Setup_x64.exe" -i -h'
   ${EndIf}
-
-  ; The app has no auto-updater, so drop the copy of the installer that would otherwise stay in the user profile.
-  SetShellVarContext current
-  RMDir /r "$LOCALAPPDATA\phone-cam-stream-updater"
-  SetShellVarContext all
 !macroend
 
 !macro customUnInstall

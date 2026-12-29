@@ -13,7 +13,6 @@ const OWN_CAMERA = /^phone cam stream/i;
 const WIDE = 16 / 9;
 // How long others keep seeing the last picture when the video stalls, before a card explains the gap.
 const HOLD_MS = 15000;
-const RELEASES = 'https://api.github.com/repos/sanchxt/phone-cam-stream/releases/latest';
 const CABLE_PATTERN = /cable in(put)?\b|voicemeeter/i;
 const PRESET_KEYS = [
   ...['source', 'fill', 'mirror', 'rotate', 'zoom', 'panX', 'panY', 'autoFrame', 'sharpen', 'background', 'blurAmount', 'look'],
@@ -601,24 +600,48 @@ function applyPreset(preset) {
 
 // ---------- updates ----------
 
-function newer(version, current) {
-  const [a, b] = [version, current].map((text) => text.split('.').map(Number));
-  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  return false;
+let updating = false;
+
+// step: 'downloading', 'ready', or 'manual' when the app could not download it itself.
+function showUpdate(version, step) {
+  $('updateText').textContent = `Version ${version} is ${step === 'downloading' ? 'out and downloading' : step === 'ready' ? 'ready' : 'out'}.`;
+  $('installUpdate').hidden = step !== 'ready';
+  $('getUpdate').hidden = step !== 'manual';
+  $('updateNotice').hidden = !settings.checkUpdates || version === settings.skippedVersion;
 }
 
 async function checkUpdates() {
   if (!settings.checkUpdates) return ($('updateNotice').hidden = true);
-  const release = await fetch(RELEASES).then((response) => (response.ok ? response.json() : null));
-  const version = /^v?(\d+\.\d+\.\d+)$/.exec(release?.tag_name || '')?.[1];
-  if (!version || version === settings.skippedVersion || !newer(version, await api.version())) return;
-  $('updateText').textContent = `Version ${version} is out.`;
-  $('skipUpdate').onclick = (event) => {
-    event.preventDefault();
-    save({ skippedVersion: version });
-    $('updateNotice').hidden = true;
-  };
-  $('updateNotice').hidden = false;
+  if (updating) return;
+  updating = true;
+  try {
+    const version = await api.checkUpdate();
+    const wanted = () => settings.checkUpdates && version !== settings.skippedVersion;
+    if (!version || !wanted()) return;
+    $('skipUpdate').onclick = (event) => {
+      event.preventDefault();
+      save({ skippedVersion: version });
+      $('updateNotice').hidden = true;
+    };
+    try {
+      // A download would compete with the video of a call that is going on.
+      while (readers) await new Promise((resolve) => setTimeout(resolve, 30000));
+      if (!wanted()) return;
+      showUpdate(version, 'downloading');
+      await api.downloadUpdate();
+      showUpdate(version, 'ready');
+    } catch {
+      showUpdate(version, 'manual');
+    }
+  } finally {
+    updating = false;
+  }
+}
+
+function installUpdate(event) {
+  event.preventDefault();
+  if (readers) return toast('An app is using the camera. Update when your call is over.');
+  api.installUpdate();
 }
 
 async function useHotkeys() {
@@ -1265,6 +1288,7 @@ async function init() {
     showZoom();
   });
   bindToggle('hotkeys', useHotkeys);
+  $('installUpdate').onclick = installUpdate;
   bindToggle('checkUpdates', () => checkUpdates().catch(() => {}));
   bindSlider('straighten', (value) => (value ? String(value) : 'Off'), showPicture);
   const showDeskRotate = () => ($('deskRotate').textContent = `${settings.deskRotate * 90}°`);
